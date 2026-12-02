@@ -5,6 +5,7 @@ import DebugResponseBody from './DebugResponseBody'
 import { ActualRequest, ResponseCookies, ResponseAssertions } from './ResponseDiagnostics'
 import { fieldDocsFromSchema, mergeFieldDocs } from '@shared/jsonFields'
 import { exampleFromRecord, hasLocalEdits, useApp, useModelEpoch } from '../store'
+import { getTabUiState, setTabUiState } from '../session'
 import { modelDocumentation } from './schemas/modelDocumentation'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { App as AntApp, Button, Dropdown, Input, Popover, Segmented, Tag, Tooltip } from 'antd'
@@ -119,8 +120,18 @@ export default function ResponsePanel({
       ? TABS.filter(tab => tab !== '字段说明')
       : TABS
   const modelEpoch = useModelEpoch(targetId)
-  const [viewMode, setViewMode] = useState<ViewMode>(design ? 'raw' : 'pretty')
-  const [activeTab, setActiveTab] = useState(design ? 'Body' : defaultTab ?? '实时响应')
+  // 设计模式的响应页与调试不同，不参与会话记忆，避免互相覆盖。
+  const savedTabUi =
+    mode === 'design' || !projectId || !targetId ? undefined : getTabUiState(projectId, targetId)
+  const [viewMode, setViewMode] = useState<ViewMode>(() => {
+    const saved = savedTabUi?.viewMode
+    return saved === 'raw' || saved === 'pretty' ? saved : design ? 'raw' : 'pretty'
+  })
+  const [activeTab, setActiveTab] = useState(() => {
+    const saved = savedTabUi?.responseTab
+    if (!design && saved && visibleTabs.includes(saved)) return saved
+    return design ? 'Body' : defaultTab ?? '实时响应'
+  })
   const [designBodyView, setDesignBodyView] = useState('字段说明')
   const [models, setModels] = useState<ModelSummary[]>([])
   const [pickerOpen, setPickerOpen] = useState(false)
@@ -130,6 +141,16 @@ export default function ResponsePanel({
   const [expectDraft, setExpectDraft] = useState(() => expectationDraft())
   const [newExpectDraft, setNewExpectDraft] = useState(() => expectationDraft())
   useTargetEditLock(expectOpen || pickerOpen || (design && activeTab === '期望设置' && Boolean(expectationError(expectDraft))))
+
+  useEffect(() => {
+    if (mode === 'design' || !projectId || !targetId) return
+    setTabUiState(projectId, targetId, { responseTab: activeTab })
+  }, [mode, projectId, targetId, activeTab])
+
+  useEffect(() => {
+    if (mode === 'design' || !projectId || !targetId) return
+    setTabUiState(projectId, targetId, { viewMode })
+  }, [mode, projectId, targetId, viewMode])
 
   const response = record?.response ?? null
   const ok = response && !record?.error

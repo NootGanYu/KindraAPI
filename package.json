@@ -23,6 +23,7 @@
     "smoke:bundle": "esbuild scripts/smoke.ts --bundle --platform=node --format=cjs --external:electron --external:postman-runtime --external:postman-collection --external:mqtt --external:aedes --alias:@shared=./src/shared --outfile=scripts/.smoke.cjs",
     "smoke": "npm run smoke:bundle && electron scripts/.smoke.cjs",
     "test:ui": "node scripts/ui-smoke.cjs",
+    "test:ui-session": "esbuild scripts/ui-session-smoke.ts --bundle --platform=node --format=cjs --outfile=node_modules/.tmp/ui-session-smoke.cjs && node node_modules/.tmp/ui-session-smoke.cjs && esbuild scripts/ui-session-store-smoke.ts --bundle --platform=node --format=cjs --packages=external --alias:@shared=./src/shared --outfile=node_modules/.tmp/ui-session-store-smoke.cjs && electron node_modules/.tmp/ui-session-store-smoke.cjs",
     "ui:inventory": "node ui-inventory/tools/static-scan.mjs && node ui-inventory/tools/capture.mjs && node ui-inventory/tools/compact-inventory.mjs && node ui-inventory/tools/generate-docs.mjs",
     "ui:inventory:docs": "node ui-inventory/tools/static-scan.mjs && node ui-inventory/tools/compact-inventory.mjs && node ui-inventory/tools/generate-docs.mjs",
     "ui:inventory:capture": "node ui-inventory/tools/capture.mjs",

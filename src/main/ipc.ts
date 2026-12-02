@@ -35,6 +35,7 @@ import type {
   SendRecordSummary,
   Target
 } from '@shared/types'
+import type { UiSessionSaveInput } from '@shared/uiSession'
 import * as store from './storage/store'
 import { inspectProjectImport, importProjectFile } from './project/importer'
 import { withTargetChanges } from './storage/changes'
@@ -134,6 +135,9 @@ export function registerIpc(): void {
   // 重启同样经过退出确认与 prepareQuit；只有确认后才安排 relaunch。
   handle('app:relaunch', () => { requestRelaunch(); return true })
   handle('app:cancel-close', () => { cancelRelaunch(); return true })
+
+  handle('session:get', () => store.getUiSession())
+  handle('session:save', (input: UiSessionSaveInput) => store.saveUiSessionProject(input))
 
   handle('debug:get', () => store.getDebugState())
   handle('debug:save', (config: DebugConfig) => store.saveDebugConfig(config))

@@ -27,6 +27,8 @@ import type {
   TargetTransferPreview,
   TargetTransferResult
 } from '@shared/types'
+import { resolveRestoredActiveId } from '@shared/uiSession'
+import { applyRestoredTabs, getProjectSession, loadUiSession } from './session'
 
 export interface Tab {
   id: string
@@ -331,6 +333,87 @@ export function exampleFromRecord(record: SendRecord): ResponseExample {
   }
 }
 
+type RestoreLoad =
+  | { id: string; status: 'ok'; target: Target; snapshot: TargetSnapshot; agentOwned: boolean }
+  | { id: string; status: 'deleted' }
+  | { id: string; status: 'transient' }
+
+/** 启动时按会话记录恢复标签；已删除接口跳过，瞬时失败保留位置待下次重试。 */
+async function restoreSessionTabs(projectId: string, targets: TargetSummary[]): Promise<void> {
+  const saved = getProjectSession(projectId)
+  const existing = new Set(targets.map((target) => target.target_id))
+  const orderedIds = saved.tabs.filter((id) => existing.has(id))
+  if (orderedIds.length === 0) {
+    applyRestoredTabs(projectId, [], null)
+    return
+  }
+  const loaded = await Promise.all(
+    orderedIds.map(async (id): Promise<RestoreLoad> => {
+      try {
+        const snapshot = unwrap(await window.api.targets.read(projectId, id))
+        if (!snapshot.target) return { id, status: 'deleted' }
+        let target = snapshot.target
+        const agentDraft =
+          target.target_type === 'api' && window.api.agent?.getDraft
+            ? unwrap(await window.api.agent.getDraft(projectId, id))
+            : null
+        if (agentDraft?.agent_owned) target = agentDraft.target
+        return {
+          id,
+          status: 'ok',
+          target,
+          snapshot,
+          agentOwned: Boolean(agentDraft?.agent_owned)
+        }
+      } catch {
+        // 瞬时读取失败不应永久删掉会话里的标签位置。
+        return { id, status: 'transient' }
+      }
+    })
+  )
+  // 恢复期间用户可能切换项目；过期结果直接丢弃。
+  if (useApp.getState().project?.project_id !== projectId) return
+  const deleted = new Set(
+    loaded.filter((item) => item.status === 'deleted').map((item) => item.id)
+  )
+  const persistIds = orderedIds.filter((id) => !deleted.has(id))
+  const tabs: Tab[] = []
+  const drafts: Record<string, Target> = {}
+  const baselines: Record<string, TargetSnapshot> = {}
+  let agentOwned = false
+  for (const item of loaded) {
+    if (item.status !== 'ok') continue
+    tabs.push({
+      id: item.id,
+      name: item.target.name,
+      dirty: item.agentOwned,
+      openKey: createId('tab')
+    })
+    drafts[item.id] = item.target
+    baselines[item.id] = item.snapshot
+    agentOwned = agentOwned || item.agentOwned
+  }
+  const validIds = tabs.map((tab) => tab.id)
+  // UI 激活项只在成功打开的标签里回退；持久化激活项可保留瞬时失败的标签。
+  const activeId = resolveRestoredActiveId(saved.tabs, new Set(validIds), saved.activeId)
+  const persistedActiveId =
+    activeId && persistIds.includes(activeId)
+      ? activeId
+      : saved.activeId && persistIds.includes(saved.activeId)
+        ? saved.activeId
+        : persistIds[0] ?? null
+  useApp.setState((state) => ({
+    tabs,
+    drafts: { ...state.drafts, ...drafts },
+    baselines: { ...state.baselines, ...baselines },
+    activeId,
+    ...(agentOwned
+      ? { syncNotice: '已恢复 Agent 未保存草稿；退出仅暂存，不会自动保存定义。' }
+      : {})
+  }))
+  applyRestoredTabs(projectId, persistIds, persistedActiveId)
+}
+
 export const useApp = create<AppState>((set, get) => ({
   ready: false,
   project: null,
@@ -359,6 +442,7 @@ export const useApp = create<AppState>((set, get) => ({
   mcpTools: [],
 
   init: async () => {
+    await loadUiSession()
     const project = unwrap(await window.api.projects.ensureDefault())
     const projects = unwrap(await window.api.projects.list())
     let environments = unwrap(await window.api.envs.list(project.project_id))
@@ -389,7 +473,6 @@ export const useApp = create<AppState>((set, get) => ({
     const mcpStatus = unwrap(await window.api.mcp.status())
     const mcpTools = unwrap(await window.api.mcp.tools())
     set({
-      ready: true,
       project,
       projects,
       environments,
@@ -402,6 +485,9 @@ export const useApp = create<AppState>((set, get) => ({
       mcpTools
     })
     await get().syncTargets()
+    // 恢复完成后再暴露界面，避免用户在恢复期间打开的标签被整体替换。
+    await restoreSessionTabs(project.project_id, get().targets)
+    set({ ready: true })
   },
 
   selectProject: async (projectId) => {

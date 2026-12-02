@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { App as AntApp, Button, Dropdown, Input, Modal, Popover, Tooltip, Tree } from 'antd'
 import type { DataNode } from 'antd/es/tree'
 import type { MenuProps } from 'antd'
@@ -35,6 +35,7 @@ import {
 import type { TargetSummary, TargetTransferMode } from '@shared/types'
 import { methodColor, methodLabel } from '@shared/httpMethods'
 import { useApp } from '../store'
+import { getProjectSession, setTreeExpanded, setTreeScrollTop } from '../session'
 import { useRefreshFeedback } from '../useRefreshFeedback'
 import ApiDescriptionDialog from './ApiDescriptionDialog'
 
@@ -107,6 +108,7 @@ function buildTree(items: TargetSummary[], ascending: boolean): TreeNode[] {
 export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Props): JSX.Element {
   const { modal, message } = AntApp.useApp()
   const targets = useApp((s) => s.targets)
+  const projectId = useApp((s) => s.project?.project_id ?? null)
   const activeId = useApp((s) => s.activeId)
   const openTarget = useApp((s) => s.openTarget)
   const reloadTargets = useApp((s) => s.reloadTargets)
@@ -121,7 +123,11 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
   const refreshTree = (): void => {
     void runRefreshFeedback(() => reloadTargets())
   }
-  const [expanded, setExpanded] = useState<React.Key[] | null>(null)
+  const [expanded, setExpanded] = useState<React.Key[] | null>(() => {
+    const saved = getProjectSession(projectId).expanded
+    return saved ? saved : null
+  })
+  const scrollRef = useRef<HTMLDivElement | null>(null)
   const [newOpen, setNewOpen] = useState(false)
   const [renaming, setRenaming] = useState<TargetSummary | null>(null)
   const [renameValue, setRenameValue] = useState('')
@@ -162,10 +168,28 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
   const allCollapsed = expanded !== null && expanded.length === 0
   const expandedKeys = keyword ? allFolderKeys : expanded === null ? allFolderKeys : expanded
 
+  useEffect(() => {
+    const saved = getProjectSession(projectId)
+    setExpanded(saved.expanded ? saved.expanded : null)
+    const el = scrollRef.current
+    if (!el) return
+    // 列表渲染后的下一帧再恢复滚动位置。
+    requestAnimationFrame(() => {
+      el.scrollTop = saved.treeScrollTop
+    })
+  }, [projectId])
+
+  const applyExpanded = (next: React.Key[] | null): void => {
+    setExpanded(next)
+    if (projectId) setTreeExpanded(projectId, next === null ? null : next.map(String))
+  }
+
   const handleCreate = async (parentId: string, type: 'folder' | 'api'): Promise<void> => {
     await onCreate(parentId, type)
     if (parentId !== '0' && expanded !== null) {
-      setExpanded((keys) => [...new Set([...(keys ?? []), parentId])])
+      // 用会话里的最新展开集合作为基准，避免等待期间的其他展开被覆盖。
+      const base = getProjectSession(projectId).expanded ?? []
+      applyExpanded([...new Set([...base, parentId])])
     }
   }
 
@@ -232,7 +256,7 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
   }
 
   const toggleCollapse = (): void => {
-    setExpanded(allCollapsed ? null : [])
+    applyExpanded(allCollapsed ? null : [])
   }
 
   const moveNode = async (
@@ -508,7 +532,13 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
         </Tooltip>
       </div>
 
-      <div className="tree-scroll">
+      <div
+        className="tree-scroll"
+        ref={scrollRef}
+        onScroll={(event) => {
+          if (projectId) setTreeScrollTop(projectId, event.currentTarget.scrollTop)
+        }}
+      >
         {treeData.length === 0 ? (
           <div className="muted" style={{ padding: 12, fontSize: 12 }}>
             暂无接口，点击上方按钮新建。
@@ -522,7 +552,7 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
             titleRender={titleRender as (node: DataNode) => React.ReactNode}
             selectedKeys={activeId ? [activeId] : []}
             expandedKeys={expandedKeys}
-            onExpand={(keys) => setExpanded(keys)}
+            onExpand={(keys) => applyExpanded(keys)}
             onDrop={(info) => {
               const dropPos = info.node.pos.split('-')
               const relative = info.dropPosition - Number(dropPos[dropPos.length - 1])

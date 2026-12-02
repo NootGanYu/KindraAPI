@@ -1,5 +1,5 @@
 import { shutdownAgent, agentCommands } from './agent/service'
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, shell, Tray } from 'electron'
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, screen, shell, Tray } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import { electronApp, is, optimizer } from '@electron-toolkit/utils'
@@ -7,7 +7,8 @@ import appIcon from '../../resources/icon.png?asset'
 import trayIcon from '../../resources/trayTemplate.png?asset'
 import { registerIpc } from './ipc'
 import { registerAppLifecycle } from './appLifecycle'
-import { applyDebugSwitch, ensureDefaultProject } from './storage/store'
+import { applyDebugSwitch, ensureDefaultProject, getUiSession, saveUiWindowState } from './storage/store'
+import { resolveWindowState } from '@shared/uiSession'
 import { shutdownMcp, startMcpServer } from './mcp/server'
 import { shutdownDocs, startDocServer } from './docs/server'
 import { recoverAllFlowRuns } from './flow/service'
@@ -47,6 +48,7 @@ let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 // allowClose 现在表示“允许真正退出应用”，窗口关闭默认只隐藏到托盘。
 let allowClose = false
+let windowStateTimer: NodeJS.Timeout | null = null
 
 function showMainWindow(): void {
   if (!mainWindow || mainWindow.isDestroyed()) {
@@ -135,14 +137,47 @@ const windowChrome: Electron.BrowserWindowConstructorOptions =
         }
       : { frame: false, titleBarStyle: 'hidden' }
 
+/** 持久化窗口尺寸/位置；最大化时记录还原后的普通 bounds。 */
+function persistWindowState(): void {
+  if (windowStateTimer) {
+    clearTimeout(windowStateTimer)
+    windowStateTimer = null
+  }
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  const maximized = mainWindow.isMaximized()
+  // 最小化/最大化都记录还原后的普通 bounds。
+  const bounds = mainWindow.getNormalBounds()
+  saveUiWindowState({
+    width: bounds.width,
+    height: bounds.height,
+    x: bounds.x,
+    y: bounds.y,
+    maximized
+  })
+}
+
+function scheduleWindowStateSave(): void {
+  if (windowStateTimer) clearTimeout(windowStateTimer)
+  windowStateTimer = setTimeout(persistWindowState, 500)
+}
+
 function createWindow(): void {
   allowClose = false
+  const defaults = { width: 1180, height: 760, minWidth: 960, minHeight: 640 }
+  const restored = resolveWindowState(
+    getUiSession().window,
+    screen.getAllDisplays().map((display) => display.workArea),
+    defaults,
+    screen.getPrimaryDisplay().workArea
+  )
   mainWindow = new BrowserWindow({
     ...windowChrome,
-    width: 1180,
-    height: 760,
-    minWidth: 960,
-    minHeight: 640,
+    width: restored.width,
+    height: restored.height,
+    x: restored.x,
+    y: restored.y,
+    minWidth: defaults.minWidth,
+    minHeight: defaults.minHeight,
     show: false,
     backgroundColor: '#FAF5EA',
     icon: appIconPath,
@@ -155,8 +190,14 @@ function createWindow(): void {
   })
 
   mainWindow.on('ready-to-show', () => {
+    if (restored.maximized) mainWindow?.maximize()
     mainWindow?.show()
   })
+
+  mainWindow.on('resize', scheduleWindowStateSave)
+  mainWindow.on('move', scheduleWindowStateSave)
+  mainWindow.on('maximize', scheduleWindowStateSave)
+  mainWindow.on('unmaximize', scheduleWindowStateSave)
 
   // Cmd+W 由渲染层关闭当前标签，而不是关闭窗口。
   mainWindow.webContents.on('before-input-event', (event, input) => {
@@ -175,8 +216,11 @@ function createWindow(): void {
   // 关闭窗口只隐藏到托盘；真正退出由托盘菜单或系统退出流程触发，
   // 退出前仍交给渲染层确认未保存标签。
   mainWindow.on('close', (event) => {
+    // 关闭前先落盘窗口状态；渲染层收到隐藏事件时也会 flush 会话位置。
+    persistWindowState()
     if (allowClose) return
     event.preventDefault()
+    mainWindow?.webContents.send('app:window-hidden')
     mainWindow?.hide()
   })
 
@@ -251,6 +295,7 @@ if (!gotLock) {
 
   // 系统退出（Cmd+Q、注销等）同样走未保存确认流程。
   app.on('before-quit', (event) => {
+    persistWindowState()
     if (allowClose) return
     event.preventDefault()
     requestQuit()

@@ -71,6 +71,7 @@ import type {
   TargetVersionSummary,
   DbTable
 } from '@shared/types'
+import type { UiSession, UiSessionSaveInput } from '@shared/uiSession'
 import type {
   MqttAttempt,
   MqttConnectionProfile,
@@ -184,6 +185,10 @@ export interface ApiBridge {
     onChanged(callback: (event: AgentEvent) => void): () => void
   }
   paths(): Promise<Result<AppPaths>>
+  session: {
+    get(): Promise<Result<UiSession>>
+    save(input: UiSessionSaveInput): Promise<Result<UiSession>>
+  }
   app: {
     version(): Promise<Result<string>>
     openPath(targetPath: string): Promise<Result<string>>
@@ -191,6 +196,7 @@ export interface ApiBridge {
     openExternal(url: string): Promise<Result<boolean>>
     relaunch(): Promise<Result<boolean>>
     onRequestClose(callback: () => void): () => void
+    onWindowHidden(callback: () => void): () => void
     onCloseTabShortcut(callback: () => void): () => void
     confirmClose(): Promise<Result<boolean>>
     cancelClose(): Promise<Result<boolean>>

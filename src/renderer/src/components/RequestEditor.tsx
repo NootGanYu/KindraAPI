@@ -1,4 +1,5 @@
 import { modelDocumentation } from './schemas/modelDocumentation'
+import { getTabUiState, setTabUiState } from '../session'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -183,12 +184,21 @@ export default function RequestEditor({ draft, onChange, mode = 'design', intro,
   const modelEpoch = useModelEpoch(draft.target_id)
   const [urlEditing, setUrlEditing] = useState(false)
   const [urlText, setUrlText] = useState('')
-  const [activeTab, setActiveTab] = useState(() => defaultRequestTab(draft.method))
+  const [activeTab, setActiveTab] = useState(() => {
+    // 设计模式只显示前 5 个页签，不参与会话记忆，避免与调试模式互相覆盖。
+    const saved = debug ? getTabUiState(projectId, draft.target_id).requestTab : undefined
+    return saved && TABS.includes(saved) ? saved : defaultRequestTab(draft.method)
+  })
   const [saving, setSaving] = useState(false)
   const [jsonError, setJsonError] = useState<JsonError | null>(null)
   const [bodyView, setBodyView] = useState<'raw' | 'fields'>(debug ? 'raw' : 'fields')
   const [models, setModels] = useState<ModelSummary[]>([])
   const [pickerOpen, setPickerOpen] = useState(false)
+
+  useEffect(() => {
+    if (!debug || !projectId) return
+    setTabUiState(projectId, draft.target_id, { requestTab: activeTab })
+  }, [debug, projectId, draft.target_id, activeTab])
 
   const request = draft.request ?? ({
     auth: { type: 'inherit' },
