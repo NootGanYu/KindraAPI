@@ -14,6 +14,7 @@ import type {
 } from '@shared/types'
 import { createId } from '@shared/factories'
 import * as store from '../storage/store'
+import { withDataChanges } from '../storage/dataChanges'
 import { generateModelExample } from '../schema/example'
 import { mergeScriptVariables, requestScript } from './scripts'
 import { captureFileDependencies, verifiedFileResolver } from './files'
@@ -770,16 +771,18 @@ export async function sendRequest(
     }
   }
   if (result.error?.type !== 'cancelled' && !options.scopes && (!options.policy || options.policy.persistVariables !== false)) {
-    if (env) {
-      const current = store.listEnvironments(projectId).find(item => item.env_id === env.env_id)
-      if (current) {
-        const values = mergeScriptVariables(env.env_var_list, current.env_var_list, environmentBefore, environmentScope.toObject(), value => ({ current_value: value, initial_value: '', is_checked: 1 }))
-        if (values) store.saveEnvironment(projectId, { ...current, env_var_list: values })
+    withDataChanges('runtime', undefined, () => {
+      if (env) {
+        const current = store.listEnvironments(projectId).find(item => item.env_id === env.env_id)
+        if (current) {
+          const values = mergeScriptVariables(env.env_var_list, current.env_var_list, environmentBefore, environmentScope.toObject(), value => ({ current_value: value, initial_value: '', is_checked: 1 }))
+          if (values) store.saveEnvironment(projectId, { ...current, env_var_list: values })
+        }
       }
-    }
-    const current = store.getGlobalVars(projectId)
-    const values = mergeScriptVariables(globals.vars, current.vars, globalsBefore, globalScope.toObject(), value => ({ current_value: value, initial_value: '' }))
-    if (values) store.saveGlobalVars(projectId, { ...current, vars: values })
+      const current = store.getGlobalVars(projectId)
+      const values = mergeScriptVariables(globals.vars, current.vars, globalsBefore, globalScope.toObject(), value => ({ current_value: value, initial_value: '' }))
+      if (values) store.saveGlobalVars(projectId, { ...current, vars: values })
+    })
   }
   const runtimeRequest = result.request
   const runtimeResponse = result.response

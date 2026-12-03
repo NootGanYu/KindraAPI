@@ -6,6 +6,7 @@ import type { AgentDraft, AgentCandidate, AgentDraftEvent, ProjectCandidateSumma
 import type { AgentPlan, AgentPlanEvent, ReadPlanInput, CreateApiPlanInput, TaskPlanInput } from '../shared/agentPlan'
 import type { AgentConnection, AgentConnectionInput, AgentConnectionTest, AgentConversation, AgentEvent } from '@shared/agent'
 import type { AgentConfigAudit } from '@shared/agentConfigAudit'
+import type { DataChangeEvent } from '@shared/dataSync'
 import type {
   AppPaths,
   AppSettings,
@@ -102,6 +103,9 @@ export interface SelectedFile {
 }
 
 export interface ApiBridge {
+  data: {
+    onChanged(callback: (event: DataChangeEvent) => void): () => void
+  }
   agent: {
     cancelTurnUndo(pid: string, id: string): Promise<Result<AgentTurnUndo>>
     listUndoTurns(pid: string): Promise<Result<AgentTurnSummary[]>>

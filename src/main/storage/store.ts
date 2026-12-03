@@ -1,6 +1,7 @@
 import { isActiveFlowRunStatus } from '@shared/flow'
 import { redactEvidence } from '../flow/evidence'
 import { deletedObjects, retainDeletedObject, publishDeletedObject, settleDeletionCheckpoints } from './deletedObjects'
+import { recordDataChange } from './dataChanges'
 import { flowSignature, type FlowVersion, type FlowSnapshot, type FlowSaveResult } from '@shared/flowSync'
 import { assertAgentConflictsResolved } from './agentConflicts'
 import { app } from 'electron'
@@ -1274,6 +1275,7 @@ export function saveEnvironment(projectId: string, env: Environment): Environmen
   if (idx >= 0) index.items[idx] = summary
   else index.items.push(summary)
   writeEnvIndex(projectId, index)
+  recordDataChange(projectId, 'environment')
   return env
 }
 
@@ -1302,6 +1304,7 @@ export function saveGlobalVars(projectId: string, vars: GlobalVars): GlobalVars 
   vars.project_id = projectId
   vars.updated_at = new Date().toISOString()
   writeJson(path.join(projectDir(projectId), 'global_vars.json'), vars)
+  recordDataChange(projectId, 'globals')
   return vars
 }
 
@@ -1715,6 +1718,7 @@ export function deleteEnvironment(projectId: string, envId: string): void {
   )
   index.items = index.items.filter((item) => item.env_id !== envId)
   writeEnvIndex(projectId, index)
+  recordDataChange(projectId, 'environment')
 }
 
 // ---------------------------------------------------------------------------

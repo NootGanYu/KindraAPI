@@ -17,6 +17,9 @@ const subscribe = (
 }
 
 const api = {
+  data: {
+    onChanged: (callback: (event: unknown) => void) => subscribe('data:changed', callback)
+  },
   agent: {
     cancelTurnUndo: (pid: string, id: string) => invoke('agent:cancelTurnUndo', pid, id),
     listUndoTurns: (pid: string) => invoke('agent:listUndoTurns', pid),

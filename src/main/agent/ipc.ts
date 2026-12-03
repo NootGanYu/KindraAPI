@@ -3,6 +3,7 @@ import { onDraftEvent } from './drafts'
 import { onPlanEvent } from './plans'
 import { BrowserWindow, ipcMain } from 'electron'
 import { agentCommands, onAgentEvent } from './service'
+import { withDataChanges } from '../storage/dataChanges'
 
 let offFlowDrafts: (() => void) | undefined
 let offDrafts: (() => void) | undefined
@@ -13,7 +14,12 @@ export function registerAgentIpc(): void {
     const channel = `agent:${name}`
     ipcMain.removeHandler(channel)
     ipcMain.handle(channel, async (_event, ...args) => {
-      try { return { ok: true, data: await (command as (...args: any[]) => unknown)(...args) } }
+      try {
+        const result = await withDataChanges('agent', undefined, () =>
+          (command as (...args: any[]) => unknown)(...args)
+        )
+        return { ok: true, data: result }
+      }
       catch (error) { return { ok: false, error: error instanceof Error ? error.message : 'Agent 操作失败' } }
     })
   }

@@ -3,6 +3,7 @@ import type { AgentActivity, AgentActivityStatus, AgentToolRisk } from '@shared/
 import type { ApprovalDecision, ApprovalRequestInput } from '../approval'
 import { completeModel, type ModelConnection, type ModelMessage, type ModelReply, type ModelTool } from '../model'
 import type { ProjectRedactor } from '../redaction'
+import { withDataChanges } from '../../storage/dataChanges'
 import type { AgentToolContext, AgentToolDefinition, AgentToolExecution } from './registry'
 import { createTurnExecutionState, type TurnExecutionState } from './runState'
 
@@ -195,7 +196,9 @@ function toolContext(options: AgentLoopOptions, callId: string, turnId: string, 
 }
 async function executeDefinition(definition: AgentToolDefinition, args: Record<string, unknown>, options: AgentLoopOptions, callId: string, turnId: string, state: TurnExecutionState): Promise<AgentToolExecution> {
   try {
-    const result = await definition.handler(args, toolContext(options, callId, turnId, state))
+    const result = await withDataChanges('agent', undefined, () =>
+      definition.handler(args, toolContext(options, callId, turnId, state))
+    )
     return {
       isError: result.isError === true,
       output: definition.projection ? definition.projection(result.output) : result.output,

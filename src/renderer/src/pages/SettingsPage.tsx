@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
   App as AntApp,
@@ -36,6 +36,11 @@ import type {
 import { useLocation } from 'react-router-dom'
 import { useApp } from '../store'
 import CustomAttributesPanel from '../components/CustomAttributesPanel'
+import ExternalUpdateAlert from '../components/ExternalUpdateAlert'
+import {
+  variableRowSnapshot,
+  variableRowsSignature
+} from '../components/variableSignatures'
 
 interface VarRow {
   key: string
@@ -82,6 +87,14 @@ function envToRows(env: Environment | null): VarRow[] {
   }))
 }
 
+function envRowSignature(name: string, baseUrl: string, rows: VarRow[]): string {
+  return JSON.stringify({
+    name,
+    baseUrl,
+    rows: rows.map(variableRowSnapshot)
+  })
+}
+
 function globalsToRows(globals: GlobalVars | null): VarRow[] {
   if (!globals) return []
   return Object.entries(globals.vars).map(([key, value]) => ({
@@ -113,6 +126,11 @@ export default function SettingsPage(): JSX.Element {
   const environments = useApp((s) => s.environments)
   const settings = useApp((s) => s.settings)
   const reloadEnvironments = useApp((s) => s.reloadEnvironments)
+  const pendingData = useApp((s) => s.pendingData)
+  const dataEpoch = useApp((s) => s.dataEpoch)
+  const setDataEditing = useApp((s) => s.setDataEditing)
+  const clearPendingData = useApp((s) => s.clearPendingData)
+  const applyPendingData = useApp((s) => s.applyPendingData)
   const saveSettings = useApp((s) => s.saveSettings)
   const mcpConfig = useApp((s) => s.mcpConfig)
   const mcpStatus = useApp((s) => s.mcpStatus)
@@ -149,6 +167,9 @@ export default function SettingsPage(): JSX.Element {
   const [debugForm, setDebugForm] = useState<DebugConfig>({ enabled: false, port: 9222 })
   const [debugActive, setDebugActive] = useState<DebugState | null>(null)
 
+  const envBaseline = useRef('')
+  const globalsBaseline = useRef('')
+
   const env = useMemo(
     () => environments.find((e) => e.env_id === envId) ?? environments[0] ?? null,
     [environments, envId]
@@ -156,17 +177,59 @@ export default function SettingsPage(): JSX.Element {
 
   useEffect(() => {
     if (!env) return
-    setEnvName(env.name)
-    setBaseUrl(env.server_list?.[0]?.uri ?? '')
-    setEnvRows(envToRows(env))
+    const nextName = env.name
+    const nextBaseUrl = env.server_list?.[0]?.uri ?? ''
+    const nextRows = envToRows(env)
+    setEnvName(nextName)
+    setBaseUrl(nextBaseUrl)
+    setEnvRows(nextRows)
+    envBaseline.current = envRowSignature(nextName, nextBaseUrl, nextRows)
   }, [env])
 
   useEffect(() => {
     if (!project) return
-    void window.api.globals.get(project.project_id).then((result) => {
-      if (result.ok) setGlobalRows(globalsToRows(result.data))
+    let cancelled = false
+    void window.api.globals
+      .get(project.project_id)
+      .then((result) => {
+        if (cancelled) return
+        if (!result.ok) {
+          message.error(result.error)
+          return
+        }
+        const nextRows = globalsToRows(result.data)
+        setGlobalRows(nextRows)
+        globalsBaseline.current = variableRowsSignature(nextRows)
+      })
+      .catch((error: Error) => {
+        if (!cancelled) message.error(error.message)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [project, dataEpoch.globals, message])
+
+  useEffect(() => {
+    void reloadEnvironments().catch((error) => {
+      message.error((error as Error).message)
     })
-  }, [project])
+    clearPendingData('environment')
+    clearPendingData('globals')
+    return () => {
+      setDataEditing('environment', false)
+      setDataEditing('globals', false)
+    }
+  }, [reloadEnvironments, clearPendingData, setDataEditing, message])
+
+  useEffect(() => {
+    if (!envBaseline.current) { setDataEditing('environment', false); return }
+    setDataEditing('environment', envRowSignature(envName, baseUrl, envRows) !== envBaseline.current)
+  }, [envName, baseUrl, envRows, setDataEditing])
+
+  useEffect(() => {
+    if (!globalsBaseline.current) { setDataEditing('globals', false); return }
+    setDataEditing('globals', variableRowsSignature(globalRows) !== globalsBaseline.current)
+  }, [globalRows, setDataEditing])
 
   useEffect(() => {
     if (settings) setForm(settings)
@@ -223,7 +286,12 @@ export default function SettingsPage(): JSX.Element {
     const result = await window.api.envs.save(project.project_id, next)
     if (result.ok) {
       message.success('环境已保存')
-      await reloadEnvironments()
+      try {
+        await reloadEnvironments()
+      } catch (error) {
+        message.error((error as Error).message)
+      }
+      clearPendingData('environment')
     } else message.error(result.error)
   }
 
@@ -248,8 +316,18 @@ export default function SettingsPage(): JSX.Element {
       vars,
       updated_at: new Date().toISOString()
     })
-    if (result.ok) message.success('全局变量已保存')
-    else message.error(result.error)
+    if (result.ok) {
+      globalsBaseline.current = variableRowsSignature(globalRows)
+      clearPendingData('globals')
+      setDataEditing('globals', false)
+      message.success('全局变量已保存')
+    } else message.error(result.error)
+  }
+
+  const refreshPending = (domain: 'environment' | 'globals'): void => {
+    void applyPendingData(domain).catch((error) => {
+      message.error((error as Error).message)
+    })
   }
 
   const saveForm = async (): Promise<void> => {
@@ -452,11 +530,23 @@ export default function SettingsPage(): JSX.Element {
 
           <div className="settings-card" id="env">
             <div className="section-title">环境与请求前缀</div>
+            {pendingData.environment ? (
+              <ExternalUpdateAlert
+                style={{ marginBottom: 12 }}
+                onRefresh={() => refreshPending('environment')}
+              />
+            ) : null}
             <Space style={{ marginBottom: 12 }}>
               <Select
                 value={envId || undefined}
                 style={{ width: 180 }}
-                onChange={setEnvId}
+                onChange={(next) => {
+                  setEnvId(next)
+                  clearPendingData('environment')
+                  void reloadEnvironments().catch((error) => {
+                    message.error((error as Error).message)
+                  })
+                }}
                 options={environments.map((item) => ({ value: item.env_id, label: item.name }))}
                 placeholder="选择环境"
               />
@@ -484,6 +574,12 @@ export default function SettingsPage(): JSX.Element {
 
           <div className="settings-card" id="globals">
             <div className="section-title">全局变量</div>
+            {pendingData.globals ? (
+              <ExternalUpdateAlert
+                style={{ marginBottom: 12 }}
+                onRefresh={() => refreshPending('globals')}
+              />
+            ) : null}
             <VarEditor rows={globalRows} onChange={setGlobalRows} nameLabel="变量名" />
             <Button
               type="primary"
