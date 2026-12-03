@@ -520,7 +520,228 @@ async function main(): Promise<void> {
     const removed = await call('upsert_api', { target_id: id, success_response: { field_docs: [{ path: 'data.note', remove: true }, { path: state.path, unset: ['default'], enum: null, unset_dummy: undefined }] } })
     assert(!removed.api.response.example[0].field_docs.some((d: any) => d.pointer === '/data/note'))
     assert.equal(removed.api.response.example[0].field_docs.find((d: any) => d.pointer.endsWith('/state')).default, undefined)
-    console.log(JSON.stringify({ ok: true, transport: 'stdio', checks: ['one-call authoring', 'idempotency', 'incremental merge', 'atomic rejection', 'legacy preservation', 'HTML/Markdown/OpenAPI', 'OpenAPI 3.1 / Swagger 2.0', 'LAN address selection', 'share environment', 'share logo', 'custom attributes', 'share proxy debug', 'OpenAPI round trip', 'explicit removal', 'live models and safe detach', 'exact response update', 'form rules'], userData }))
+    const saveFolder = (parentId: string, name: string) =>
+      store.saveTarget(project.project_id, createTarget(project.project_id, parentId, 'folder', name))
+    const saveApi = (parentId: string, name: string, url = '') => {
+      const target = createTarget(project.project_id, parentId, 'api', name)
+      target.url = url
+      return store.saveTarget(project.project_id, target)
+    }
+    const container = saveFolder('0', '未分享容器')
+    const rootA = saveFolder(container.target_id, '多根目录A')
+    const childA1 = saveFolder(rootA.target_id, '子目录A1')
+    const apiA = saveApi(rootA.target_id, '多根接口A', 'http://localhost/multi/a')
+    const rootB = saveFolder(container.target_id, '多根目录B')
+    const childB1 = saveFolder(rootB.target_id, '子目录B1')
+    const apiB = saveApi(childB1.target_id, '多根接口B', 'http://localhost/multi/b')
+    const multiFolderShare = store.createDocShare(project.project_id, {
+      name: '目录多选分享',
+      scope: 'folder',
+      target_ids: [rootA.target_id, childA1.target_id, rootB.target_id],
+      settings: createDocSettings()
+    })
+    assert.deepEqual(
+      multiFolderShare.target_ids,
+      [rootA.target_id, rootB.target_id],
+      'parent/child selection is normalized to the ancestor root'
+    )
+    const multiBase = `http://127.0.0.1:${docPort}/share/${multiFolderShare.share_id}`
+    const multiHome = await (await fetch(multiBase)).text()
+    for (const text of ['多根目录A', '子目录A1', '多根接口A', '多根目录B', '子目录B1', '多根接口B']) {
+      assert(multiHome.includes(text), `multi-root page contains ${text}`)
+    }
+    assert(multiHome.includes(`/f/${rootA.target_id}`), 'multi-root nav links root A')
+    assert(multiHome.includes(`/f/${rootB.target_id}`), 'multi-root nav links root B')
+    assert(!multiHome.includes('未分享容器'), 'unselected ancestor folder is not exposed')
+    const multiSummary = store.listDocShareSummaries(project.project_id).find(item => item.share_id === multiFolderShare.share_id)!
+    assert.equal(multiSummary.target_count, 2, 'multi-root share counts APIs across all roots')
+    assert.equal(multiSummary.type_label, '目录', 'multi-root folder share is labeled 目录')
+    const multiMarkdown = await (await fetch(`${multiBase}/download?format=md`)).text()
+    for (const text of ['多根接口A', '多根接口B']) {
+      assert(multiMarkdown.includes(text), `multi-root markdown contains ${text}`)
+    }
+    const multiOpenapi: any = await (await fetch(`${multiBase}/download?format=openapi`)).json()
+    assert(multiOpenapi.paths['/multi/a']?.get, 'multi-root openapi covers root A interface')
+    assert(multiOpenapi.paths['/multi/b']?.get, 'multi-root openapi covers root B interface')
+    const multiZipResponse = await fetch(`${multiBase}/download?format=zip`)
+    assert.equal(multiZipResponse.status, 200, 'multi-root zip responds 200')
+    const multiZip = Buffer.from(await multiZipResponse.arrayBuffer())
+    assert.equal(multiZip.subarray(0, 2).toString('latin1'), 'PK', 'multi-root zip is a zip archive')
+    const multiZipText = multiZip.toString('utf8')
+    for (const entry of [
+      '多根目录A/index.html',
+      '多根目录A/多根接口A.html',
+      '多根目录B/index.html',
+      '多根目录B/子目录B1/index.html',
+      '多根目录B/子目录B1/多根接口B.html'
+    ]) {
+      assert(multiZipText.includes(entry), `multi-root zip contains ${entry}`)
+    }
+
+    const singleFolderShare = store.createDocShare(project.project_id, {
+      name: '单目录聚焦分享',
+      scope: 'folder',
+      target_ids: [rootA.target_id],
+      settings: createDocSettings()
+    })
+    const singleBase = `http://127.0.0.1:${docPort}/share/${singleFolderShare.share_id}`
+    const singleHome = await (await fetch(singleBase)).text()
+    assert(singleHome.includes('<h1>多根目录A</h1>'), 'single-root share stays focused on the folder')
+    assert(singleHome.includes('多根接口A'), 'single-root share includes its own APIs')
+    assert(!singleHome.includes('多根目录B') && !singleHome.includes('多根接口B'), 'single-root share excludes other roots')
+    assert(!singleHome.includes('未分享容器'), 'single-root share excludes unselected ancestors')
+    const singleMarkdown = await (await fetch(`${singleBase}/download?format=md`)).text()
+    assert(singleMarkdown.includes('多根接口A') && !singleMarkdown.includes('多根接口B'), 'single-root markdown stays scoped')
+    const singleOpenapi: any = await (await fetch(`${singleBase}/download?format=openapi`)).json()
+    assert(singleOpenapi.paths['/multi/a']?.get, 'single-root openapi includes its interface')
+    assert.equal(singleOpenapi.paths['/multi/b'], undefined, 'single-root openapi excludes other roots')
+    const singleZip = Buffer.from(await (await fetch(`${singleBase}/download?format=zip`)).arrayBuffer())
+    assert.equal(singleZip.subarray(0, 2).toString('latin1'), 'PK', 'single-root zip is a zip archive')
+    const singleZipText = singleZip.toString('utf8')
+    assert(singleZipText.includes('多根接口A.html'), 'single-root zip contains its interface page')
+    assert(!singleZipText.includes('多根接口B.html'), 'single-root zip excludes other roots')
+    const topApi = saveApi('0', '顶层接口C', 'http://localhost/multi/c')
+    const projectSummary = store.listDocShareSummaries(project.project_id).find(item => item.share_id === share.share_id)!
+    assert.equal(projectSummary.type_label, '项目', 'project share is labeled 项目')
+    const customShare = store.createDocShare(project.project_id, {
+      name: '自定义分享',
+      scope: 'custom',
+      target_ids: [topApi.target_id],
+      settings: createDocSettings()
+    })
+    const customSummary = store.listDocShareSummaries(project.project_id).find(item => item.share_id === customShare.share_id)!
+    assert.equal(customSummary.type_label, '自定义', 'custom share is labeled 自定义')
+    assert.equal(customSummary.target_count, 1, 'custom share counts selected interfaces')
+    // custom 回归：目标集合仍平铺，但首目标作为 legacy 聚焦根，首页聚焦而非退化列表。
+    const customResolved = store.resolveDocShareTargets(project.project_id, customShare)
+    assert.deepEqual(
+      customResolved.rootIds,
+      [topApi.target_id],
+      'custom share keeps first target as legacy focus root'
+    )
+    const customHome = await (await fetch(`http://127.0.0.1:${docPort}/share/${customShare.share_id}`)).text()
+    assert(customHome.includes('顶层接口C'), 'custom share home page contains the focused interface')
+    assert(
+      customHome.includes('nav-api active'),
+      'custom share home page is focused on the first target, not a flat listing'
+    )
+    // 接口范围多选：两个接口作为独立根并列展示，不暴露未选中的祖先目录。
+    const apiMultiShare = store.createDocShare(project.project_id, {
+      name: '接口多选分享',
+      scope: 'api',
+      target_ids: [apiA.target_id, topApi.target_id],
+      settings: createDocSettings()
+    })
+    const apiMultiBase = `http://127.0.0.1:${docPort}/share/${apiMultiShare.share_id}`
+    const apiMultiHome = await (await fetch(apiMultiBase)).text()
+    for (const text of ['多根接口A', '顶层接口C']) {
+      assert(apiMultiHome.includes(text), `api multi-root page contains ${text}`)
+    }
+    assert(apiMultiHome.includes(`/a/${apiA.target_id}`), 'api multi-root nav links interface A')
+    assert(apiMultiHome.includes(`/a/${topApi.target_id}`), 'api multi-root nav links top-level C')
+    assert(
+      !apiMultiHome.includes('多根目录A') && !apiMultiHome.includes('未分享容器'),
+      'api multi-root does not expose unselected ancestors'
+    )
+    assert(!apiMultiHome.includes('多根接口B'), 'api multi-root excludes unselected interface')
+    const apiMultiSummary = store.listDocShareSummaries(project.project_id).find(item => item.share_id === apiMultiShare.share_id)!
+    assert.equal(apiMultiSummary.target_count, 2, 'api multi-root counts selected interfaces')
+    assert.equal(apiMultiSummary.type_label, '接口', 'api multi-root share is labeled 接口')
+    const apiMultiMarkdown = await (await fetch(`${apiMultiBase}/download?format=md`)).text()
+    for (const text of ['多根接口A', '顶层接口C']) {
+      assert(apiMultiMarkdown.includes(text), `api multi-root markdown contains ${text}`)
+    }
+    const apiMultiOpenapi: any = await (await fetch(`${apiMultiBase}/download?format=openapi`)).json()
+    assert(apiMultiOpenapi.paths['/multi/a']?.get, 'api multi-root openapi covers interface A')
+    assert(apiMultiOpenapi.paths['/multi/c']?.get, 'api multi-root openapi covers interface C')
+    const apiMultiZip = Buffer.from(await (await fetch(`${apiMultiBase}/download?format=zip`)).arrayBuffer())
+    assert.equal(apiMultiZip.subarray(0, 2).toString('latin1'), 'PK', 'api multi-root zip is a zip archive')
+    const apiMultiZipText = apiMultiZip.toString('utf8')
+    for (const entry of ['多根接口A.html', '顶层接口C.html']) {
+      assert(apiMultiZipText.includes(entry), `api multi-root zip contains ${entry}`)
+    }
+    // 接口范围勾选目录：等价于递归包含该目录下全部接口。
+    const apiFolderShare = store.createDocShare(project.project_id, {
+      name: '接口目录快捷分享',
+      scope: 'api',
+      target_ids: [rootA.target_id],
+      settings: createDocSettings()
+    })
+    assert.deepEqual(apiFolderShare.target_ids, [rootA.target_id], 'api scope accepts a folder target')
+    const apiFolderResolved = store.resolveDocShareTargets(project.project_id, apiFolderShare)
+    assert.deepEqual(apiFolderResolved.rootIds, [rootA.target_id], 'folder shortcut keeps the folder as root')
+    assert(
+      apiFolderResolved.targets.some(target => target.target_id === apiA.target_id),
+      'folder shortcut recursively includes descendant interfaces'
+    )
+    const apiFolderHome = await (await fetch(`http://127.0.0.1:${docPort}/share/${apiFolderShare.share_id}`)).text()
+    assert(apiFolderHome.includes('<h1>多根目录A</h1>'), 'folder shortcut renders the focused folder root')
+    assert(apiFolderHome.includes('多根接口A'), 'folder shortcut page contains its interface')
+    assert(!apiFolderHome.includes('顶层接口C'), 'folder shortcut excludes unrelated interfaces')
+    const apiFolderSummary = store.listDocShareSummaries(project.project_id).find(item => item.share_id === apiFolderShare.share_id)!
+    assert.equal(apiFolderSummary.target_count, 1, 'folder shortcut counts descendant interfaces')
+    assert.equal(apiFolderSummary.type_label, '接口', 'api folder shortcut is labeled 接口')
+    const apiFolderMarkdown = await (await fetch(`http://127.0.0.1:${docPort}/share/${apiFolderShare.share_id}/download?format=md`)).text()
+    assert(apiFolderMarkdown.includes('多根接口A') && !apiFolderMarkdown.includes('顶层接口C'), 'api folder shortcut markdown stays scoped')
+    const apiFolderOpenapi: any = await (await fetch(`http://127.0.0.1:${docPort}/share/${apiFolderShare.share_id}/download?format=openapi`)).json()
+    assert(apiFolderOpenapi.paths['/multi/a']?.get, 'api folder shortcut openapi includes descendant interfaces')
+    assert.equal(apiFolderOpenapi.paths['/multi/c'], undefined, 'api folder shortcut openapi excludes unrelated interfaces')
+    // 父子同选：归一到父目录，接口计数不重复。
+    const apiPrunedShare = store.createDocShare(project.project_id, {
+      name: '接口父子归一分享',
+      scope: 'api',
+      target_ids: [rootA.target_id, apiA.target_id],
+      settings: createDocSettings()
+    })
+    assert.deepEqual(
+      apiPrunedShare.target_ids,
+      [rootA.target_id],
+      'api parent/child selection is normalized to the ancestor folder'
+    )
+    const apiPrunedHome = await (await fetch(`http://127.0.0.1:${docPort}/share/${apiPrunedShare.share_id}`)).text()
+    assert(apiPrunedHome.includes('接口数：<b>1</b>'), 'parent/child selection counts each interface once')
+    const apiPrunedSummary = store.listDocShareSummaries(project.project_id).find(item => item.share_id === apiPrunedShare.share_id)!
+    assert.equal(apiPrunedSummary.target_count, 1, 'normalized share counts one interface')
+    // 旧单接口分享行为不变。
+    const legacyApiShare = store.createDocShare(project.project_id, {
+      name: '单接口分享',
+      scope: 'api',
+      target_ids: [topApi.target_id],
+      settings: createDocSettings()
+    })
+    assert.deepEqual(legacyApiShare.target_ids, [topApi.target_id], 'legacy single interface keeps one target')
+    const legacyApiBase = `http://127.0.0.1:${docPort}/share/${legacyApiShare.share_id}`
+    const legacyApiHome = await (await fetch(legacyApiBase)).text()
+    assert(legacyApiHome.includes('顶层接口C'), 'legacy single interface page shows the interface')
+    assert(!legacyApiHome.includes('多根接口A'), 'legacy single interface page excludes other interfaces')
+    const legacyApiPage = await (await fetch(`http://127.0.0.1:${docPort}/share/${legacyApiShare.share_id}/a/${topApi.target_id}`)).text()
+    assert(legacyApiPage.includes('顶层接口C'), 'legacy single interface detail page still renders')
+    const legacyApiSummary = store.listDocShareSummaries(project.project_id).find(item => item.share_id === legacyApiShare.share_id)!
+    assert.equal(legacyApiSummary.target_count, 1, 'legacy single interface counts one API')
+    assert.equal(legacyApiSummary.type_label, 'HTTP', 'legacy single interface keeps protocol label')
+    const legacyMarkdown = await (await fetch(`${legacyApiBase}/download?format=md`)).text()
+    assert(legacyMarkdown.includes('顶层接口C') && !legacyMarkdown.includes('多根接口A'), 'legacy single interface markdown unchanged')
+    const legacyOpenapi: any = await (await fetch(`${legacyApiBase}/download?format=openapi`)).json()
+    assert(legacyOpenapi.paths['/multi/c']?.get, 'legacy single interface openapi unchanged')
+    assert.equal(legacyOpenapi.paths['/multi/a'], undefined, 'legacy single interface openapi excludes others')
+    const legacyZip = Buffer.from(await (await fetch(`${legacyApiBase}/download?format=zip`)).arrayBuffer())
+    assert.equal(legacyZip.subarray(0, 2).toString('latin1'), 'PK', 'legacy single interface zip is a zip archive')
+    assert(legacyZip.toString('utf8').includes('顶层接口C'), 'legacy single interface zip unchanged')
+    const tempRoot = saveFolder('0', '待删除目录')
+    const tempApi = saveApi(tempRoot.target_id, '待删除接口')
+    const emptyShare = store.createDocShare(project.project_id, {
+      name: '根缺失分享',
+      scope: 'folder',
+      target_ids: [tempRoot.target_id],
+      settings: createDocSettings()
+    })
+    store.deleteTarget(project.project_id, tempApi.target_id)
+    store.deleteTarget(project.project_id, tempRoot.target_id)
+    const emptyRes = await fetch(`http://127.0.0.1:${docPort}/share/${emptyShare.share_id}`)
+    assert.equal(emptyRes.status, 404, 'empty root set resolves to not-found')
+    assert((await emptyRes.text()).includes('分享内容不存在'), 'empty root set does not crash rendering')
+
+    console.log(JSON.stringify({ ok: true, transport: 'stdio', checks: ['one-call authoring', 'idempotency', 'incremental merge', 'atomic rejection', 'legacy preservation', 'HTML/Markdown/OpenAPI', 'OpenAPI 3.1 / Swagger 2.0', 'LAN address selection', 'share environment', 'share logo', 'custom attributes', 'share proxy debug', 'OpenAPI round trip', 'explicit removal', 'live models and safe detach', 'exact response update', 'form rules', 'api multi-select', 'api folder shortcut', 'api parent/child normalization', 'legacy single api share', 'multi-root exports', 'share type labels', 'deduplicated target count'], userData }))
   } finally {
     child.kill()
     await stopMcpServer()

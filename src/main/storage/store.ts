@@ -2353,12 +2353,36 @@ function normalizeDocLogo(value: unknown): string {
   return logo
 }
 
-function normalizeDocTargetIds(scope: DocScope, ids: unknown): string[] {
+/**
+ * 最上层归并：父子同时选中时只保留祖先项，后代由「目录递归包含」覆盖。
+ * 保持传入顺序，不存在的祖先视为未选中。
+ */
+function pruneSelectedDescendants(index: TargetIndex, ids: string[]): string[] {
+  if (ids.length <= 1) return ids
+  const byId = new Map(index.items.map((item) => [item.target_id, item]))
+  const selected = new Set(ids)
+  return ids.filter((id) => {
+    let current = byId.get(id)
+    let guard = 0
+    while (current && current.parent_id !== '0' && guard < 200) {
+      if (selected.has(current.parent_id)) return false
+      current = byId.get(current.parent_id)
+      guard += 1
+    }
+    return true
+  })
+}
+
+function normalizeDocTargetIds(projectId: string, scope: DocScope, ids: unknown): string[] {
   if (scope === 'project') return []
   if (!Array.isArray(ids) || ids.length === 0) {
-    throw new Error(scope === 'folder' ? '请选择要分享的目录' : '请选择要分享的接口')
+    throw new Error(scope === 'folder' ? '请选择要分享的目录' : '请选择要分享的接口或目录')
   }
-  return Array.from(new Set(ids.map((id) => assertId(String(id), 'target_id'))))
+  const unique = Array.from(new Set(ids.map((id) => assertId(String(id), 'target_id'))))
+  // folder / api 都支持多选：api 范围允许目录作为根，父子同选同样归一到最上层。
+  return scope === 'folder' || scope === 'api'
+    ? pruneSelectedDescendants(readTargetIndex(projectId), unique)
+    : unique
 }
 
 function docProtocolLabel(target: Pick<DocTargetSnapshot, 'protocol' | 'method'>): string {
@@ -2441,7 +2465,7 @@ function collectDocTargets(projectId: string, scope: DocScope, targetIds: string
       const item = byId.get(id)
       if (!item) throw new Error('分享目标不存在或已被删除')
       if (scope === 'folder' && item.target_type !== 'folder') throw new Error('请选择目录')
-      if (scope === 'api' && item.target_type !== 'api') throw new Error('请选择接口')
+      // api 范围允许目录（递归包含其下全部接口）或接口。
       addWithDescendants(id)
     }
     // 保留祖先目录，分享页才能呈现完整树。
@@ -2488,24 +2512,24 @@ function buildDocSnapshot(
 export interface ResolvedDocShare {
   project: Project | null
   targets: Target[]
-  /** 分享页的根节点：folder / api 范围分别指向该目录或接口 */
-  rootId: string | null
-  /** 根目标或项目已不存在 */
+  /** 分享页的根节点集合：folder / api 范围来自选中的目录或接口；单根时长度为 1 */
+  rootIds: string[]
+  /** 根集合为空（目标或项目已不存在） */
   notFound: boolean
 }
 
 /**
  * 实时解析分享范围。与 collectDocTargets 不同，这里不抛错：
- * 缺失的目标会被剔除，根目标缺失时标记 notFound，由渲染层返回 404。
+ * 缺失的目标会被剔除；根集合为空时标记 notFound，由渲染层返回 404。
  */
 export function resolveDocShareTargets(projectId: string, share: DocShare): ResolvedDocShare {
   const project = getProject(projectId)
-  if (!project) return { project: null, targets: [], rootId: null, notFound: true }
+  if (!project) return { project: null, targets: [], rootIds: [], notFound: true }
 
   const index = readTargetIndex(projectId)
   const byId = new Map(index.items.map((item) => [item.target_id, item]))
   const ids = new Set<string>()
-  const rootId = share.scope === 'project' ? null : share.target_ids[0] ?? null
+  let rootIds: string[] = []
 
   const addWithDescendants = (id: string, seen = new Set<string>()): void => {
     if (seen.has(id) || !byId.has(id)) return
@@ -2519,22 +2543,34 @@ export function resolveDocShareTargets(projectId: string, share: DocShare): Reso
   if (share.scope === 'project') {
     for (const item of index.items) ids.add(item.target_id)
   } else if (share.scope === 'folder') {
-    const root = rootId ? byId.get(rootId) : undefined
-    if (!root || root.target_type !== 'folder') {
-      return { project, targets: [], rootId: null, notFound: true }
+    // 只以选中项为根，不引入未选中的祖先；父子同选时归一到最上层。
+    const requested = Array.from(new Set(share.target_ids))
+    rootIds = pruneSelectedDescendants(index, requested).filter(
+      (id) => byId.get(id)?.target_type === 'folder'
+    )
+    if (rootIds.length === 0) {
+      return { project, targets: [], rootIds: [], notFound: true }
     }
-    addWithDescendants(root.target_id)
+    for (const rootId of rootIds) addWithDescendants(rootId)
   } else if (share.scope === 'api') {
-    const root = rootId ? byId.get(rootId) : undefined
-    if (!root || root.target_type !== 'api') {
-      return { project, targets: [], rootId: null, notFound: true }
+    // api 范围允许目录作为根（递归包含其下全部接口）；父子同选归一到最上层。
+    const requested = Array.from(new Set(share.target_ids))
+    rootIds = pruneSelectedDescendants(index, requested).filter((id) => {
+      const type = byId.get(id)?.target_type
+      return type === 'folder' || type === 'api'
+    })
+    if (rootIds.length === 0) {
+      return { project, targets: [], rootIds: [], notFound: true }
     }
-    ids.add(root.target_id)
+    for (const rootId of rootIds) addWithDescendants(rootId)
   } else {
-    // custom：只保留固定成员；未选父节点由渲染层挂到根，避免泄露祖先正文。
+    // custom：只保留固定成员（不递归、不保留祖先，语义不变）；未选父节点由渲染层挂到根，避免泄露祖先正文。
     for (const id of share.target_ids) {
       if (byId.has(id)) ids.add(id)
     }
+    // 沿用旧单目标行为：首目标作为 legacy 聚焦根，其余目标仍平铺。
+    const first = share.target_ids[0]
+    rootIds = first && byId.has(first) ? [first] : []
   }
 
   const targets = [...ids]
@@ -2542,7 +2578,7 @@ export function resolveDocShareTargets(projectId: string, share: DocShare): Reso
     .filter((target): target is Target => Boolean(target))
     .sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name, 'zh-Hans-CN'))
 
-  return { project, targets, rootId, notFound: false }
+  return { project, targets, rootIds, notFound: false }
 }
 
 export function docShareTypeLabel(share: DocShare): string {
@@ -2550,8 +2586,12 @@ export function docShareTypeLabel(share: DocShare): string {
   if (share.scope === 'folder') return '目录'
   if (share.scope === 'custom') return '自定义'
   const resolved = resolveDocShareTargets(share.project_id, share)
-  const api = resolved.targets.find((item) => item.target_id === resolved.rootId)
-  return api ? docProtocolLabel(api) : 'HTTP'
+  // 仅当分享范围恰好是单个接口根时沿用协议标签；多根或目录根统一显示「接口」。
+  if (resolved.rootIds.length === 1) {
+    const api = resolved.targets.find((item) => item.target_id === resolved.rootIds[0])
+    if (api?.target_type === 'api') return docProtocolLabel(api)
+  }
+  return '接口'
 }
 
 function toDocShareSummary(share: DocShare): DocShareSummary {
@@ -2565,7 +2605,11 @@ function toDocShareSummary(share: DocShare): DocShareSummary {
     scope: share.scope,
     type_label: typeLabel,
     visibility: share.settings.password ? 'password' : 'public',
-    target_count: resolved.targets.filter((item) => item.target_type === 'api').length,
+    target_count: new Set(
+      resolved.targets
+        .filter((item) => item.target_type === 'api')
+        .map((item) => item.target_id)
+    ).size,
     expire_at: expire.expire_at,
     expire_label: expire.expire_label,
     expired: expire.expired,
@@ -2591,7 +2635,7 @@ export function createDocShare(projectId: string, input: DocShareInput): DocShar
   const project = getProject(projectId)
   if (!project) throw new Error('项目不存在')
   const scope = normalizeDocScope(input.scope)
-  const targetIds = normalizeDocTargetIds(scope, input.target_ids)
+  const targetIds = normalizeDocTargetIds(projectId, scope, input.target_ids)
   const now = new Date().toISOString()
   const share: DocShare = {
     share_id: createId('s'),
@@ -2622,7 +2666,7 @@ export function updateDocShare(
   if (index < 0) throw new Error('分享不存在')
   const existing = shares[index]
   const scope = normalizeDocScope(input.scope)
-  const targetIds = normalizeDocTargetIds(scope, input.target_ids)
+  const targetIds = normalizeDocTargetIds(projectId, scope, input.target_ids)
   const next: DocShare = {
     ...existing,
     name: (input.name ?? '').trim().slice(0, 120) || '未命名分享',
