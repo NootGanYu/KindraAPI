@@ -612,6 +612,19 @@ async function main(): Promise<void> {
     const customSummary = store.listDocShareSummaries(project.project_id).find(item => item.share_id === customShare.share_id)!
     assert.equal(customSummary.type_label, '自定义', 'custom share is labeled 自定义')
     assert.equal(customSummary.target_count, 1, 'custom share counts selected interfaces')
+    // custom 回归：目标集合仍平铺，但首目标作为 legacy 聚焦根，首页聚焦而非退化列表。
+    const customResolved = store.resolveDocShareTargets(project.project_id, customShare)
+    assert.deepEqual(
+      customResolved.rootIds,
+      [topApi.target_id],
+      'custom share keeps first target as legacy focus root'
+    )
+    const customHome = await (await fetch(`http://127.0.0.1:${docPort}/share/${customShare.share_id}`)).text()
+    assert(customHome.includes('顶层接口C'), 'custom share home page contains the focused interface')
+    assert(
+      customHome.includes('nav-api active'),
+      'custom share home page is focused on the first target, not a flat listing'
+    )
     // 接口范围多选：两个接口作为独立根并列展示，不暴露未选中的祖先目录。
     const apiMultiShare = store.createDocShare(project.project_id, {
       name: '接口多选分享',

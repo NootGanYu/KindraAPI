@@ -485,6 +485,7 @@ export default function DocShareDialog({
                 <div className="docs-target-picker" style={{ width: '100%' }}>
                   <Tree
                     checkable
+                    checkStrictly
                     selectable={false}
                     defaultExpandAll
                     treeData={folderTree}
@@ -504,6 +505,7 @@ export default function DocShareDialog({
                 <div className="docs-target-picker" style={{ width: '100%' }}>
                   <Tree
                     checkable
+                    checkStrictly
                     selectable={false}
                     defaultExpandAll
                     treeData={toCheckData(tree)}

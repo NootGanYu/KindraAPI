@@ -2564,10 +2564,13 @@ export function resolveDocShareTargets(projectId: string, share: DocShare): Reso
     }
     for (const rootId of rootIds) addWithDescendants(rootId)
   } else {
-    // custom：只保留固定成员；未选父节点由渲染层挂到根，避免泄露祖先正文。
+    // custom：只保留固定成员（不递归、不保留祖先，语义不变）；未选父节点由渲染层挂到根，避免泄露祖先正文。
     for (const id of share.target_ids) {
       if (byId.has(id)) ids.add(id)
     }
+    // 沿用旧单目标行为：首目标作为 legacy 聚焦根，其余目标仍平铺。
+    const first = share.target_ids[0]
+    rootIds = first && byId.has(first) ? [first] : []
   }
 
   const targets = [...ids]

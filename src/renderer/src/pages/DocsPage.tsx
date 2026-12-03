@@ -32,6 +32,7 @@ const FILTERS = [
   '全部',
   '自定义',
   '目录',
+  '接口',
   'HTTP',
   'SSE',
   'MD',
@@ -123,6 +124,7 @@ export default function DocsPage(): JSX.Element {
       if (filter === '全部') return true
       if (filter === '自定义') return share.scope === 'custom'
       if (filter === '目录') return share.scope === 'folder'
+      if (filter === '接口') return share.type_label === '接口'
       return share.type_label === filter
     })
   }, [shares, query, filter])
