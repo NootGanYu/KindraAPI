@@ -520,6 +520,66 @@ async function main(): Promise<void> {
     const removed = await call('upsert_api', { target_id: id, success_response: { field_docs: [{ path: 'data.note', remove: true }, { path: state.path, unset: ['default'], enum: null, unset_dummy: undefined }] } })
     assert(!removed.api.response.example[0].field_docs.some((d: any) => d.pointer === '/data/note'))
     assert.equal(removed.api.response.example[0].field_docs.find((d: any) => d.pointer.endsWith('/state')).default, undefined)
+    const saveFolder = (parentId: string, name: string) =>
+      store.saveTarget(project.project_id, createTarget(project.project_id, parentId, 'folder', name))
+    const saveApi = (parentId: string, name: string) =>
+      store.saveTarget(project.project_id, createTarget(project.project_id, parentId, 'api', name))
+    const container = saveFolder('0', '未分享容器')
+    const rootA = saveFolder(container.target_id, '多根目录A')
+    const childA1 = saveFolder(rootA.target_id, '子目录A1')
+    const apiA = saveApi(rootA.target_id, '多根接口A')
+    const rootB = saveFolder(container.target_id, '多根目录B')
+    const childB1 = saveFolder(rootB.target_id, '子目录B1')
+    const apiB = saveApi(childB1.target_id, '多根接口B')
+    const multiFolderShare = store.createDocShare(project.project_id, {
+      name: '目录多选分享',
+      scope: 'folder',
+      target_ids: [rootA.target_id, childA1.target_id, rootB.target_id],
+      settings: createDocSettings()
+    })
+    assert.deepEqual(
+      multiFolderShare.target_ids,
+      [rootA.target_id, rootB.target_id],
+      'parent/child selection is normalized to the ancestor root'
+    )
+    const multiBase = `http://127.0.0.1:${docPort}/share/${multiFolderShare.share_id}`
+    const multiHome = await (await fetch(multiBase)).text()
+    for (const text of ['多根目录A', '子目录A1', '多根接口A', '多根目录B', '子目录B1', '多根接口B']) {
+      assert(multiHome.includes(text), `multi-root page contains ${text}`)
+    }
+    assert(multiHome.includes(`/f/${rootA.target_id}`), 'multi-root nav links root A')
+    assert(multiHome.includes(`/f/${rootB.target_id}`), 'multi-root nav links root B')
+    assert(!multiHome.includes('未分享容器'), 'unselected ancestor folder is not exposed')
+    const multiSummary = store.listDocShareSummaries(project.project_id).find(item => item.share_id === multiFolderShare.share_id)!
+    assert.equal(multiSummary.target_count, 2, 'multi-root share counts APIs across all roots')
+
+    const singleFolderShare = store.createDocShare(project.project_id, {
+      name: '单目录聚焦分享',
+      scope: 'folder',
+      target_ids: [rootA.target_id],
+      settings: createDocSettings()
+    })
+    const singleBase = `http://127.0.0.1:${docPort}/share/${singleFolderShare.share_id}`
+    const singleHome = await (await fetch(singleBase)).text()
+    assert(singleHome.includes('<h1>多根目录A</h1>'), 'single-root share stays focused on the folder')
+    assert(singleHome.includes('多根接口A'), 'single-root share includes its own APIs')
+    assert(!singleHome.includes('多根目录B') && !singleHome.includes('多根接口B'), 'single-root share excludes other roots')
+    assert(!singleHome.includes('未分享容器'), 'single-root share excludes unselected ancestors')
+
+    const tempRoot = saveFolder('0', '待删除目录')
+    const tempApi = saveApi(tempRoot.target_id, '待删除接口')
+    const emptyShare = store.createDocShare(project.project_id, {
+      name: '根缺失分享',
+      scope: 'folder',
+      target_ids: [tempRoot.target_id],
+      settings: createDocSettings()
+    })
+    store.deleteTarget(project.project_id, tempApi.target_id)
+    store.deleteTarget(project.project_id, tempRoot.target_id)
+    const emptyRes = await fetch(`http://127.0.0.1:${docPort}/share/${emptyShare.share_id}`)
+    assert.equal(emptyRes.status, 404, 'empty root set resolves to not-found')
+    assert((await emptyRes.text()).includes('分享内容不存在'), 'empty root set does not crash rendering')
+
     console.log(JSON.stringify({ ok: true, transport: 'stdio', checks: ['one-call authoring', 'idempotency', 'incremental merge', 'atomic rejection', 'legacy preservation', 'HTML/Markdown/OpenAPI', 'OpenAPI 3.1 / Swagger 2.0', 'LAN address selection', 'share environment', 'share logo', 'custom attributes', 'share proxy debug', 'OpenAPI round trip', 'explicit removal', 'live models and safe detach', 'exact response update', 'form rules'], userData }))
   } finally {
     child.kill()

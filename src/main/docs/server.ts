@@ -1079,7 +1079,8 @@ interface ShareView {
   share: DocShare
   project: Project
   targets: Target[]
-  rootId: string | null
+  /** 分享根集合；单根时长度为 1，多根时并列展示 */
+  rootIds: string[]
   byParent: Map<string, Target[]>
   byId: Map<string, Target>
   lastUpdated: string
@@ -1247,7 +1248,7 @@ function buildShareView(
     share,
     project: resolved.project,
     targets,
-    rootId: resolved.rootId,
+    rootIds: resolved.rootIds,
     byParent,
     byId,
     lastUpdated,
@@ -1260,10 +1261,10 @@ function shareBase(share: DocShare): string {
   return `/share/${encodeURIComponent(share.share_id)}`
 }
 
-function navRoot(view: ShareView): string {
-  return view.rootId && view.byId.get(view.rootId)?.target_type === 'folder'
-    ? view.rootId
-    : '0'
+/** 单根时返回该根目标；无根或多根时返回 undefined，由首页/导航并列展示。 */
+function singleShareRoot(view: ShareView): Target | undefined {
+  if (view.rootIds.length !== 1) return undefined
+  return view.byId.get(view.rootIds[0])
 }
 
 function relativeHref(fromFile: string, toFile: string): string {
@@ -1378,11 +1379,10 @@ ${desc}
       })
       .join('')
 
-  if (ctx.view.rootId) {
-    const root = ctx.view.byId.get(ctx.view.rootId)
-    if (root?.target_type === 'folder') return folderNode(root)
-  }
-  return walk(navRoot(ctx.view))
+  // 单目录聚焦时以该目录展开；多根或无根时从顶层并列展示各根。
+  const root = singleShareRoot(ctx.view)
+  if (root?.target_type === 'folder') return folderNode(root)
+  return walk('0')
 }
 
 function renderShareShell(
@@ -1499,11 +1499,9 @@ ${renderOfflineNote(ctx)}
 }
 
 function renderShareIndexPage(ctx: RenderCtx): string | null {
-  if (ctx.view.rootId) {
-    const root = ctx.view.byId.get(ctx.view.rootId)
-    if (root?.target_type === 'folder') return renderFolderPage(ctx, root.target_id)
-    if (root?.target_type === 'api') return renderApiPage(ctx, root.target_id)
-  }
+  const root = singleShareRoot(ctx.view)
+  if (root?.target_type === 'folder') return renderFolderPage(ctx, root.target_id)
+  if (root?.target_type === 'api') return renderApiPage(ctx, root.target_id)
   const main = `${renderHero(ctx, {
     title: ctx.share.name,
     introHtml: descriptionToHtml(ctx.view.project.intro)
@@ -1574,17 +1572,15 @@ ${renderCompleteListing(ctx, target.target_id)}
 }
 
 function renderCompleteHtmlPage(ctx: RenderCtx): string | null {
-  if (ctx.view.rootId) {
-    const root = ctx.view.byId.get(ctx.view.rootId)
-    if (root?.target_type === 'api') return renderApiPage(ctx, root.target_id)
-    if (root?.target_type === 'folder') {
-      const main = `<div id="folder-${escapeHtml(root.target_id)}">${renderHero(ctx, {
-        current: root,
-        title: root.name,
-        introHtml: root.description ? descriptionToHtml(root.description) : ''
-      })}${renderCompleteListing(ctx, root.target_id)}</div>`
-      return renderShareShell(ctx, `${root.name} · ${ctx.share.name}`, main, root.target_id)
-    }
+  const root = singleShareRoot(ctx.view)
+  if (root?.target_type === 'api') return renderApiPage(ctx, root.target_id)
+  if (root?.target_type === 'folder') {
+    const main = `<div id="folder-${escapeHtml(root.target_id)}">${renderHero(ctx, {
+      current: root,
+      title: root.name,
+      introHtml: root.description ? descriptionToHtml(root.description) : ''
+    })}${renderCompleteListing(ctx, root.target_id)}</div>`
+    return renderShareShell(ctx, `${root.name} · ${ctx.share.name}`, main, root.target_id)
   }
   const main = `${renderHero(ctx, {
     title: ctx.share.name,
@@ -2367,19 +2363,15 @@ function buildZipLayout(view: ShareView, rootFolderId?: string): ZipLayout {
       pages.push({ target: root, file: 'index.html' })
       walk(root.target_id, '')
     }
-  } else if (view.share.scope === 'folder' && view.rootId) {
-    const root = view.byId.get(view.rootId)
-    if (root) {
-      files.set(root.target_id, 'index.html')
-      pages.push({ target: root, file: 'index.html' })
-      walk(root.target_id, '')
-    }
-  } else if (view.share.scope === 'api' && view.rootId) {
-    const root = view.byId.get(view.rootId)
-    if (root) {
-      files.set(root.target_id, 'index.html')
-      pages.push({ target: root, file: 'index.html' })
-    }
+  } else if (
+    (view.share.scope === 'folder' || view.share.scope === 'api') &&
+    singleShareRoot(view)
+  ) {
+    // 单根沿用「以该根为 ZIP 首页」；多根走下面的顶层并列布局。
+    const root = singleShareRoot(view)!
+    files.set(root.target_id, 'index.html')
+    pages.push({ target: root, file: 'index.html' })
+    if (root.target_type === 'folder') walk(root.target_id, '')
   } else {
     walk('0', '')
   }
@@ -2412,7 +2404,12 @@ function buildZip(
 ): Buffer {
   const layout = buildZipLayout(view, rootFolderId)
   const entries: Array<{ path: string; data: string }> = []
-  const indexFile = rootFolderId ?? (view.share.scope === 'folder' || view.share.scope === 'api' ? view.rootId : null)
+  const single = singleShareRoot(view)
+  const indexFile =
+    rootFolderId ??
+    (view.share.scope === 'folder' || view.share.scope === 'api'
+      ? single?.target_id ?? null
+      : null)
   const indexCtx = offlineCtx(share, view, layout, 'index.html', lanHost)
   const indexHtml = indexFile
     ? view.byId.get(indexFile)?.target_type === 'api'
@@ -2448,7 +2445,7 @@ function folderSelectionView(view: ShareView, folderId: string): ShareView | nul
   return buildShareView(view.share, {
     project: view.project,
     targets: view.targets.filter((target) => ids.has(target.target_id)),
-    rootId: folderId,
+    rootIds: [folderId],
     notFound: false
   })
 }
@@ -2459,7 +2456,7 @@ function apiSelectionView(view: ShareView, apiId: string): ShareView | null {
   return buildShareView(view.share, {
     project: view.project,
     targets: [api],
-    rootId: apiId,
+    rootIds: [apiId],
     notFound: false
   })
 }

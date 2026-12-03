@@ -143,6 +143,36 @@ function toCheckData(nodes: DocTreeNode[]): DataNode[] {
   }))
 }
 
+/** 目录范围只展示/选择目录，接口节点不进入勾选树。 */
+function toFolderCheckData(nodes: DocTreeNode[]): DataNode[] {
+  return nodes
+    .filter((node) => node.targetType === 'folder')
+    .map((node) => {
+      const children = toFolderCheckData(node.children)
+      return {
+        key: node.key,
+        title: node.title,
+        children: children.length ? children : undefined
+      }
+    })
+}
+
+/** 最上层归并：祖先已被选中时丢弃其后代，避免重复与接口计数虚高。 */
+function normalizeFolderTargetIds(targets: TargetSummary[], ids: string[]): string[] {
+  const byId = new Map(targets.map((target) => [target.target_id, target]))
+  const selected = new Set(ids)
+  return ids.filter((id) => {
+    let current = byId.get(id)
+    let guard = 0
+    while (current && current.parent_id !== '0' && guard < 200) {
+      if (selected.has(current.parent_id)) return false
+      current = byId.get(current.parent_id)
+      guard += 1
+    }
+    return true
+  })
+}
+
 function expireModeOf(days: number): ExpireMode {
   if (days === -1) return 'permanent'
   if (days === 7) return '7'
@@ -223,6 +253,11 @@ export default function DocShareDialog({
   }, [open, initial, attributes])
 
   const tree = useMemo(() => buildTree(targets), [targets])
+  const folderTree = useMemo(() => toFolderCheckData(tree), [tree])
+  const folderCheckedKeys = useMemo(
+    () => normalizeFolderTargetIds(targets, draft.targetIds),
+    [targets, draft.targetIds]
+  )
   const apiCount = useMemo(
     () => targets.filter((target) => target.target_type === 'api').length,
     [targets]
@@ -461,12 +496,31 @@ export default function DocShareDialog({
                   />
                   <Hint>勾选目录会包含其下全部接口。</Hint>
                 </div>
+              ) : draft.scope === 'folder' ? (
+                <div className="docs-target-picker" style={{ width: '100%' }}>
+                  <Tree
+                    checkable
+                    selectable={false}
+                    defaultExpandAll
+                    treeData={folderTree}
+                    checkedKeys={folderCheckedKeys}
+                    onCheck={(keys) => {
+                      const list = Array.isArray(keys) ? keys : keys.checked
+                      patchDraft({
+                        targetIds: normalizeFolderTargetIds(targets, list.map(String))
+                      })
+                    }}
+                  />
+                  <Hint>
+                    可跨父目录勾选多个目录；勾选目录会包含其下全部接口，父子同选只保留父目录。
+                  </Hint>
+                </div>
               ) : (
                 <TreeSelect
                   style={{ flex: 1, minWidth: 180 }}
-                  placeholder={draft.scope === 'folder' ? '请选择目录' : '请选择接口'}
+                  placeholder="请选择接口"
                   value={draft.targetIds[0]}
-                  treeData={toSelectData(tree, draft.scope === 'folder' ? 'folder' : 'api')}
+                  treeData={toSelectData(tree, 'api')}
                   treeDefaultExpandAll
                   showSearch
                   treeNodeFilterProp="title"
