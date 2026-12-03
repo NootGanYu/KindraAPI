@@ -565,7 +565,79 @@ async function main(): Promise<void> {
     assert(singleHome.includes('多根接口A'), 'single-root share includes its own APIs')
     assert(!singleHome.includes('多根目录B') && !singleHome.includes('多根接口B'), 'single-root share excludes other roots')
     assert(!singleHome.includes('未分享容器'), 'single-root share excludes unselected ancestors')
-
+    const topApi = saveApi('0', '顶层接口C')
+    // 接口范围多选：两个接口作为独立根并列展示，不暴露未选中的祖先目录。
+    const apiMultiShare = store.createDocShare(project.project_id, {
+      name: '接口多选分享',
+      scope: 'api',
+      target_ids: [apiA.target_id, topApi.target_id],
+      settings: createDocSettings()
+    })
+    const apiMultiBase = `http://127.0.0.1:${docPort}/share/${apiMultiShare.share_id}`
+    const apiMultiHome = await (await fetch(apiMultiBase)).text()
+    for (const text of ['多根接口A', '顶层接口C']) {
+      assert(apiMultiHome.includes(text), `api multi-root page contains ${text}`)
+    }
+    assert(apiMultiHome.includes(`/a/${apiA.target_id}`), 'api multi-root nav links interface A')
+    assert(apiMultiHome.includes(`/a/${topApi.target_id}`), 'api multi-root nav links top-level C')
+    assert(
+      !apiMultiHome.includes('多根目录A') && !apiMultiHome.includes('未分享容器'),
+      'api multi-root does not expose unselected ancestors'
+    )
+    assert(!apiMultiHome.includes('多根接口B'), 'api multi-root excludes unselected interface')
+    const apiMultiSummary = store.listDocShareSummaries(project.project_id).find(item => item.share_id === apiMultiShare.share_id)!
+    assert.equal(apiMultiSummary.target_count, 2, 'api multi-root counts selected interfaces')
+    // 接口范围勾选目录：等价于递归包含该目录下全部接口。
+    const apiFolderShare = store.createDocShare(project.project_id, {
+      name: '接口目录快捷分享',
+      scope: 'api',
+      target_ids: [rootA.target_id],
+      settings: createDocSettings()
+    })
+    assert.deepEqual(apiFolderShare.target_ids, [rootA.target_id], 'api scope accepts a folder target')
+    const apiFolderResolved = store.resolveDocShareTargets(project.project_id, apiFolderShare)
+    assert.deepEqual(apiFolderResolved.rootIds, [rootA.target_id], 'folder shortcut keeps the folder as root')
+    assert(
+      apiFolderResolved.targets.some(target => target.target_id === apiA.target_id),
+      'folder shortcut recursively includes descendant interfaces'
+    )
+    const apiFolderHome = await (await fetch(`http://127.0.0.1:${docPort}/share/${apiFolderShare.share_id}`)).text()
+    assert(apiFolderHome.includes('<h1>多根目录A</h1>'), 'folder shortcut renders the focused folder root')
+    assert(apiFolderHome.includes('多根接口A'), 'folder shortcut page contains its interface')
+    assert(!apiFolderHome.includes('顶层接口C'), 'folder shortcut excludes unrelated interfaces')
+    const apiFolderSummary = store.listDocShareSummaries(project.project_id).find(item => item.share_id === apiFolderShare.share_id)!
+    assert.equal(apiFolderSummary.target_count, 1, 'folder shortcut counts descendant interfaces')
+    // 父子同选：归一到父目录，接口计数不重复。
+    const apiPrunedShare = store.createDocShare(project.project_id, {
+      name: '接口父子归一分享',
+      scope: 'api',
+      target_ids: [rootA.target_id, apiA.target_id],
+      settings: createDocSettings()
+    })
+    assert.deepEqual(
+      apiPrunedShare.target_ids,
+      [rootA.target_id],
+      'api parent/child selection is normalized to the ancestor folder'
+    )
+    const apiPrunedHome = await (await fetch(`http://127.0.0.1:${docPort}/share/${apiPrunedShare.share_id}`)).text()
+    assert(apiPrunedHome.includes('接口数：<b>1</b>'), 'parent/child selection counts each interface once')
+    const apiPrunedSummary = store.listDocShareSummaries(project.project_id).find(item => item.share_id === apiPrunedShare.share_id)!
+    assert.equal(apiPrunedSummary.target_count, 1, 'normalized share counts one interface')
+    // 旧单接口分享行为不变。
+    const legacyApiShare = store.createDocShare(project.project_id, {
+      name: '单接口分享',
+      scope: 'api',
+      target_ids: [topApi.target_id],
+      settings: createDocSettings()
+    })
+    assert.deepEqual(legacyApiShare.target_ids, [topApi.target_id], 'legacy single interface keeps one target')
+    const legacyApiHome = await (await fetch(`http://127.0.0.1:${docPort}/share/${legacyApiShare.share_id}`)).text()
+    assert(legacyApiHome.includes('顶层接口C'), 'legacy single interface page shows the interface')
+    assert(!legacyApiHome.includes('多根接口A'), 'legacy single interface page excludes other interfaces')
+    const legacyApiPage = await (await fetch(`http://127.0.0.1:${docPort}/share/${legacyApiShare.share_id}/a/${topApi.target_id}`)).text()
+    assert(legacyApiPage.includes('顶层接口C'), 'legacy single interface detail page still renders')
+    const legacyApiSummary = store.listDocShareSummaries(project.project_id).find(item => item.share_id === legacyApiShare.share_id)!
+    assert.equal(legacyApiSummary.target_count, 1, 'legacy single interface counts one API')
     const tempRoot = saveFolder('0', '待删除目录')
     const tempApi = saveApi(tempRoot.target_id, '待删除接口')
     const emptyShare = store.createDocShare(project.project_id, {
@@ -580,7 +652,7 @@ async function main(): Promise<void> {
     assert.equal(emptyRes.status, 404, 'empty root set resolves to not-found')
     assert((await emptyRes.text()).includes('分享内容不存在'), 'empty root set does not crash rendering')
 
-    console.log(JSON.stringify({ ok: true, transport: 'stdio', checks: ['one-call authoring', 'idempotency', 'incremental merge', 'atomic rejection', 'legacy preservation', 'HTML/Markdown/OpenAPI', 'OpenAPI 3.1 / Swagger 2.0', 'LAN address selection', 'share environment', 'share logo', 'custom attributes', 'share proxy debug', 'OpenAPI round trip', 'explicit removal', 'live models and safe detach', 'exact response update', 'form rules'], userData }))
+    console.log(JSON.stringify({ ok: true, transport: 'stdio', checks: ['one-call authoring', 'idempotency', 'incremental merge', 'atomic rejection', 'legacy preservation', 'HTML/Markdown/OpenAPI', 'OpenAPI 3.1 / Swagger 2.0', 'LAN address selection', 'share environment', 'share logo', 'custom attributes', 'share proxy debug', 'OpenAPI round trip', 'explicit removal', 'live models and safe detach', 'exact response update', 'form rules', 'api multi-select', 'api folder shortcut', 'api parent/child normalization', 'legacy single api share'], userData }))
   } finally {
     child.kill()
     await stopMcpServer()

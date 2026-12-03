@@ -2376,10 +2376,13 @@ function pruneSelectedDescendants(index: TargetIndex, ids: string[]): string[] {
 function normalizeDocTargetIds(projectId: string, scope: DocScope, ids: unknown): string[] {
   if (scope === 'project') return []
   if (!Array.isArray(ids) || ids.length === 0) {
-    throw new Error(scope === 'folder' ? '请选择要分享的目录' : '请选择要分享的接口')
+    throw new Error(scope === 'folder' ? '请选择要分享的目录' : '请选择要分享的接口或目录')
   }
   const unique = Array.from(new Set(ids.map((id) => assertId(String(id), 'target_id'))))
-  return scope === 'folder' ? pruneSelectedDescendants(readTargetIndex(projectId), unique) : unique
+  // folder / api 都支持多选：api 范围允许目录作为根，父子同选同样归一到最上层。
+  return scope === 'folder' || scope === 'api'
+    ? pruneSelectedDescendants(readTargetIndex(projectId), unique)
+    : unique
 }
 
 function docProtocolLabel(target: Pick<DocTargetSnapshot, 'protocol' | 'method'>): string {
@@ -2462,7 +2465,7 @@ function collectDocTargets(projectId: string, scope: DocScope, targetIds: string
       const item = byId.get(id)
       if (!item) throw new Error('分享目标不存在或已被删除')
       if (scope === 'folder' && item.target_type !== 'folder') throw new Error('请选择目录')
-      if (scope === 'api' && item.target_type !== 'api') throw new Error('请选择接口')
+      // api 范围允许目录（递归包含其下全部接口）或接口。
       addWithDescendants(id)
     }
     // 保留祖先目录，分享页才能呈现完整树。
@@ -2550,13 +2553,16 @@ export function resolveDocShareTargets(projectId: string, share: DocShare): Reso
     }
     for (const rootId of rootIds) addWithDescendants(rootId)
   } else if (share.scope === 'api') {
-    rootIds = Array.from(new Set(share.target_ids)).filter(
-      (id) => byId.get(id)?.target_type === 'api'
-    )
+    // api 范围允许目录作为根（递归包含其下全部接口）；父子同选归一到最上层。
+    const requested = Array.from(new Set(share.target_ids))
+    rootIds = pruneSelectedDescendants(index, requested).filter((id) => {
+      const type = byId.get(id)?.target_type
+      return type === 'folder' || type === 'api'
+    })
     if (rootIds.length === 0) {
       return { project, targets: [], rootIds: [], notFound: true }
     }
-    for (const rootId of rootIds) ids.add(rootId)
+    for (const rootId of rootIds) addWithDescendants(rootId)
   } else {
     // custom：只保留固定成员；未选父节点由渲染层挂到根，避免泄露祖先正文。
     for (const id of share.target_ids) {
