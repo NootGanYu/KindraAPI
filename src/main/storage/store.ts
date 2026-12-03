@@ -2583,9 +2583,12 @@ export function docShareTypeLabel(share: DocShare): string {
   if (share.scope === 'folder') return '目录'
   if (share.scope === 'custom') return '自定义'
   const resolved = resolveDocShareTargets(share.project_id, share)
-  const rootId = resolved.rootIds.length === 1 ? resolved.rootIds[0] : null
-  const api = rootId ? resolved.targets.find((item) => item.target_id === rootId) : undefined
-  return api ? docProtocolLabel(api) : 'HTTP'
+  // 仅当分享范围恰好是单个接口根时沿用协议标签；多根或目录根统一显示「接口」。
+  if (resolved.rootIds.length === 1) {
+    const api = resolved.targets.find((item) => item.target_id === resolved.rootIds[0])
+    if (api?.target_type === 'api') return docProtocolLabel(api)
+  }
+  return '接口'
 }
 
 function toDocShareSummary(share: DocShare): DocShareSummary {
@@ -2599,7 +2602,11 @@ function toDocShareSummary(share: DocShare): DocShareSummary {
     scope: share.scope,
     type_label: typeLabel,
     visibility: share.settings.password ? 'password' : 'public',
-    target_count: resolved.targets.filter((item) => item.target_type === 'api').length,
+    target_count: new Set(
+      resolved.targets
+        .filter((item) => item.target_type === 'api')
+        .map((item) => item.target_id)
+    ).size,
     expire_at: expire.expire_at,
     expire_label: expire.expire_label,
     expired: expire.expired,
