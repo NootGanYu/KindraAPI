@@ -21,19 +21,54 @@ async function freePort(): Promise<number> {
   return port
 }
 
-/** 从分享页/HTML 导出中取出包含指定片段的 <pre>，反转义后解析为 JSON。 */
+function decodeHtmlText(text: string): string {
+  return text
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+}
+
+/** 页面中所有「左 JSON / 右说明」注解表。 */
+function annotatedBlocks(page: string): string[] {
+  return [...page.matchAll(/<table class="annot">[\s\S]*?<\/table>/g)].map(match => match[0])
+}
+
+interface AnnotatedRow {
+  line: string
+  code: string
+  desc: string
+}
+
+/** 取出包含指定片段的注解表，按行还原「行号 / 代码 / 说明」。 */
+function annotatedRows(page: string, marker: string): AnnotatedRow[] {
+  const block = annotatedBlocks(page).find(table => decodeHtmlText(table).includes(marker))
+  assert(block, `annotated response block containing ${marker}`)
+  return [
+    ...block!.matchAll(
+      /<tr><td class="annot-ln">([\s\S]*?)<\/td><td class="annot-json">([\s\S]*?)<\/td><td class="annot-desc">([\s\S]*?)<\/td><\/tr>/g
+    )
+  ].map(match => ({
+    line: match[1],
+    code: decodeHtmlText(match[2]),
+    desc: decodeHtmlText(match[3])
+  }))
+}
+
+/** 从注解视图（优先）或普通 <pre> 中取出包含指定片段的响应 JSON。 */
 function displayedJson(page: string, marker: string): any {
-  const blocks = [...page.matchAll(/<pre>([\s\S]*?)<\/pre>/g)].map(match =>
-    match[1]
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;/g, "'")
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&amp;/g, '&')
-  )
-  const block = blocks.find(text => text.includes(marker))
-  assert(block, `response example pre containing ${marker}`)
-  return JSON.parse(block!)
+  const block = annotatedBlocks(page).find(table => decodeHtmlText(table).includes(marker))
+  if (block) {
+    const lines = [...block.matchAll(/<td class="annot-json">([\s\S]*?)<\/td>/g)].map(match =>
+      decodeHtmlText(match[1])
+    )
+    return JSON.parse(lines.join('\n'))
+  }
+  const blocks = [...page.matchAll(/<pre>([\s\S]*?)<\/pre>/g)].map(match => decodeHtmlText(match[1]))
+  const pre = blocks.find(text => text.includes(marker))
+  assert(pre, `response example pre containing ${marker}`)
+  return JSON.parse(pre!)
 }
 
 async function main(): Promise<void> {
@@ -332,6 +367,64 @@ async function main(): Promise<void> {
       filledShown,
       'HTML export uses the same filled response example'
     )
+
+    // 注解视图：左带行号 JSON、右逐行 description；容器行取路径说明、闭合行留空；下方保留完整 8 列表。
+    assert(filledPage.includes('class="annot-scroll"'), 'response example uses annotated left/right view')
+    assert.equal(annotatedBlocks(filledPage).length, 1, 'single response example renders one annotated block')
+    assert.equal(annotatedBlocks(existingPage).length, 2, 'each response example renders its own annotated block')
+    const annotated = annotatedRows(filledPage, '"extra": 42')
+    const rowFor = (needle: string): AnnotatedRow => {
+      const row = annotated.find(candidate => candidate.code.trim().includes(needle))
+      assert(row, `annotated row containing ${needle}`)
+      return row!
+    }
+    assert.equal(rowFor('"success": true').desc, '成功标识', 'right column shows the field description')
+    assert.equal(rowFor('"data": {').desc, '数据对象', 'container opening line carries its path description')
+    assert.equal(rowFor('"items": [').desc, '条目列表', 'array opening line carries its path description')
+    assert.equal(rowFor('"label": "示例标签"').desc, '条目名称', 'right column shows only the description text')
+    assert.equal(rowFor('"page": 0').desc, '页码', 'filled placeholder field is annotated')
+    assert(
+      annotated.some(row => row.code.trim() === '{' && row.desc === '条目'),
+      'array element opening line carries the element description'
+    )
+    const closingRows = annotated.filter(row => ['}', '},', ']', '],'].includes(row.code.trim()))
+    assert(closingRows.length > 0, 'annotated view has closing lines')
+    assert(closingRows.every(row => row.desc === ''), 'closing lines have empty description')
+    assert.equal(annotated[0].line, '1', 'left column numbering starts at 1')
+    assert.deepEqual(
+      annotated.map(row => row.line),
+      annotated.map((_row, index) => String(index + 1)),
+      'left column line numbers are sequential'
+    )
+    for (const heading of ['字段', '类型', '必填/必有', '可为 null', '说明', '枚举及含义', '默认值', '示例值']) {
+      assert(filledPage.includes(`<th>${heading}</th>`), `complete field table keeps column ${heading}`)
+    }
+    assert(filledPage.includes('.annot-scroll{overflow-x:auto'), 'annotated view scrolls horizontally on narrow screens')
+    assert(filledPage.includes('min-width:700px'), 'annotated view keeps two columns without stacking')
+    assert.equal(annotatedBlocks(filledHtmlExport).length, 2, 'HTML export renders the same annotated blocks')
+
+    // 非 JSON 响应体降级为普通代码块，不注解、不报错、不空白。
+    const nonJson = await call('upsert_api', {
+      source_key: 'smoke.nonjson.example',
+      name: '非 JSON 响应',
+      method: 'GET',
+      url: 'http://localhost/nonjson/example',
+      description: '非 JSON 响应体降级为代码块',
+      body: { mode: 'none' },
+      success_response: {
+        raw: { ok: true },
+        field_docs: [
+          { path: 'ok', type: 'boolean', required: true, nullable: false, enum: null, description: '状态' }
+        ]
+      }
+    })
+    const nonJsonTarget = store.getTarget(project.project_id, nonJson.target_id)!
+    nonJsonTarget.response!.example![0].raw = 'plain text response'
+    store.saveTarget(project.project_id, nonJsonTarget)
+    const nonJsonPage = await (await fetch(`${base}/a/${nonJson.target_id}`)).text()
+    assert(nonJsonPage.includes('<pre>plain text response</pre>'), 'non-JSON response degrades to a code block')
+    assert(!nonJsonPage.includes('class="annot"'), 'non-JSON response is not annotated')
+
     const filledMarkdown = await (await fetch(`${base}/a/${filledId}/download?format=md`)).text()
     assert(filledMarkdown.includes('"items": []'), 'Markdown keeps the real raw example')
 
