@@ -90,4 +90,127 @@ export const SHARE_SCRIPT = `(function () {
     event.preventDefault()
     handle(button)
   })
+
+  // 侧栏导航搜索：按接口名称与路径做忽略大小写的子串过滤。
+  function escapeNavText(value) {
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;')
+  }
+
+  function highlightNavText(text, needle) {
+    if (!needle) return escapeNavText(text)
+    var lower = text.toLowerCase()
+    var out = ''
+    var from = 0
+    var at = lower.indexOf(needle, from)
+    while (at >= 0) {
+      out += escapeNavText(text.slice(from, at))
+      out += '<mark>' + escapeNavText(text.slice(at, at + needle.length)) + '</mark>'
+      from = at + needle.length
+      at = lower.indexOf(needle, from)
+    }
+    return out + escapeNavText(text.slice(from))
+  }
+
+  function setupNavSearch() {
+    var input = document.getElementById('nav-search-input')
+    var nav = document.querySelector('.doc-nav')
+    var empty = document.getElementById('nav-search-empty')
+    if (!input || !nav) return
+    var apis = Array.prototype.slice.call(nav.querySelectorAll('.nav-api'))
+    var folders = Array.prototype.slice.call(nav.querySelectorAll('.nav-folder'))
+    var term = ''
+    var savedOpen = null
+
+    function apply() {
+      var needle = term.trim().toLowerCase()
+      var searching = needle.length > 0
+      nav.classList.toggle('nav-searching', searching)
+      if (searching && !savedOpen) {
+        savedOpen = folders.map(function (folder) {
+          return folder.open
+        })
+      } else if (!searching && savedOpen) {
+        folders.forEach(function (folder, index) {
+          folder.open = savedOpen[index]
+        })
+        savedOpen = null
+      }
+      var visible = 0
+      apis.forEach(function (item) {
+        var name = item.getAttribute('data-name') || ''
+        var path = item.getAttribute('data-path') || ''
+        var nameHit = name.toLowerCase().indexOf(needle) >= 0
+        var pathHit = path.toLowerCase().indexOf(needle) >= 0
+        var hit = !searching || nameHit || pathHit
+        item.style.display = hit ? '' : 'none'
+        var nameEl = item.querySelector('.nav-api-name')
+        var pathEl = item.querySelector('.nav-api-path')
+        if (nameEl) nameEl.innerHTML = highlightNavText(name, needle)
+        if (pathEl) pathEl.innerHTML = highlightNavText(path, needle)
+        if (hit) visible++
+      })
+      folders.forEach(function (folder) {
+        var children = folder.querySelectorAll('.nav-api')
+        var any = false
+        for (var i = 0; i < children.length; i++) {
+          if (children[i].style.display !== 'none') {
+            any = true
+            break
+          }
+        }
+        var show = !searching || any
+        folder.style.display = show ? '' : 'none'
+        if (searching && any) folder.open = true
+      })
+      if (empty) empty.hidden = !(searching && visible === 0)
+    }
+
+    var key = 'kindra:navSearch:' + (location.pathname.split('/')[2] || '')
+    function save(value) {
+      try {
+        if (value) sessionStorage.setItem(key, value)
+        else sessionStorage.removeItem(key)
+      } catch (error) {
+        /* 隐私模式等场景忽略 */
+      }
+    }
+
+    try {
+      var saved = sessionStorage.getItem(key)
+      if (saved) {
+        input.value = saved
+        term = saved
+      }
+    } catch (error) {
+      /* ignore */
+    }
+
+    input.addEventListener('input', function () {
+      term = input.value
+      save(term)
+      apply()
+    })
+    input.addEventListener('search', function () {
+      term = input.value
+      save(term)
+      apply()
+    })
+    input.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') {
+        input.value = ''
+        term = ''
+        save('')
+        apply()
+        event.preventDefault()
+      }
+    })
+    apply()
+  }
+
+  setupNavSearch()
 })()`

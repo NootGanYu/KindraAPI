@@ -449,6 +449,16 @@ code,pre,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .doc-layout{display:flex;align-items:flex-start}
 .doc-nav{width:274px;flex:none;position:sticky;top:56px;height:calc(100vh - 56px);overflow:auto;padding:22px 14px 60px 16px;border-right:1px solid var(--line)}
 .nav-title{font-size:11.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:0 0 10px 8px}
+.nav-search{margin:0 0 14px}
+.nav-search-input{width:100%;height:32px;padding:0 10px;border:1px solid var(--line);border-radius:7px;background:#fff;color:var(--text);font-size:12.5px;outline:none}
+.nav-search-input::placeholder{color:var(--muted)}
+.nav-search-input:focus{border-color:var(--gold);box-shadow:0 0 0 2px rgba(138,107,59,.12)}
+.nav-api-label{display:flex;flex-direction:column;min-width:0;flex:1}
+.nav-api-path{display:none;margin-top:1px;font:10.5px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);word-break:break-all}
+.doc-nav.nav-searching .nav-api-path{display:block}
+.doc-nav.nav-searching .nav-api-path:empty{display:none}
+.nav-api mark{background:rgba(198,150,63,.32);color:inherit;border-radius:2px;padding:0 1px}
+.nav-empty{margin:10px 8px;color:var(--muted);font-size:12px}
 .nav-folder{margin:2px 0}
 .nav-folder>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:5px;color:var(--text);font-size:13px;user-select:none}
 .nav-folder>summary::-webkit-details-marker{display:none}
@@ -1440,6 +1450,25 @@ function renderDownloadBar(
   return `<div class="download-bar">${current}${divider}${all}</div>`
 }
 
+/** 接口路径：去掉协议、主机、查询串与模板变量前缀，仅保留 path，用于侧栏搜索。 */
+function apiSearchPath(value: string | undefined): string {
+  const raw = (value ?? '').split('#')[0].split('?')[0].trim()
+  if (!raw) return ''
+  if (raw.startsWith('/')) return raw
+  const proto = raw.indexOf('://')
+  if (proto >= 0) {
+    const rest = raw.slice(proto + 3)
+    const slash = rest.indexOf('/')
+    return slash >= 0 ? rest.slice(slash) : '/'
+  }
+  const prefix = raw.match(/^\{\{[^}]*\}\}/)
+  if (prefix) {
+    const rest = raw.slice(prefix[0].length)
+    if (!rest) return '/'
+    return rest.startsWith('/') ? rest : `/${rest}`
+  }
+  return raw
+}
 function renderNav(ctx: RenderCtx, currentFolderId?: string, currentApiId?: string): string {
   const folderNode = (target: Target): string => {
     const children = walk(target.target_id)
@@ -1459,9 +1488,14 @@ ${desc}
       .map((target) => {
         if (target.target_type === 'folder') return folderNode(target)
         const active = target.target_id === currentApiId ? ' active' : ''
-        return `<a class="nav-api${active}" href="${escapeHtml(hrefFor(ctx, target))}"><span class="m ${methodClass(
+        const path = apiSearchPath(target.url)
+        return `<a class="nav-api${active}" href="${escapeHtml(hrefFor(ctx, target))}" data-name="${escapeHtml(
+          target.name
+        )}" data-path="${escapeHtml(path)}"><span class="m ${methodClass(
           target.method
-        )}">${escapeHtml(methodText(target.method))}</span><span>${escapeHtml(target.name)}</span></a>`
+        )}">${escapeHtml(methodText(target.method))}</span><span class="nav-api-label"><span class="nav-api-name">${escapeHtml(
+          target.name
+        )}</span><span class="nav-api-path">${escapeHtml(path)}</span></span></a>`
       })
       .join('')
 
@@ -1482,6 +1516,9 @@ function renderShareShell(
   const apiCount = view.targets.filter((target) => target.target_type === 'api').length
   const expire = store.docShareExpireInfo(share)
   const nav = renderNav(ctx, currentFolderId, currentApiId)
+  const search = ctx.offline
+    ? ''
+    : `<div class="nav-search"><input id="nav-search-input" class="nav-search-input" type="search" placeholder="搜索接口名称或路径" autocomplete="off" spellcheck="false" aria-label="搜索接口名称或路径" /></div>`
   const body = `
 <header class="doc-top" id="top">
   <div class="brand">${logoMark(share.settings)} KindraAPI 文档</div>
@@ -1494,8 +1531,14 @@ function renderShareShell(
 </header>
 <div class="doc-layout">
   <aside class="doc-nav">
+    ${search}
     <div class="nav-title">目录</div>
     ${nav || '<span class="muted">暂无内容</span>'}
+    ${
+      ctx.offline
+        ? ''
+        : '<div class="nav-empty" id="nav-search-empty" role="status" aria-live="polite" hidden>没有匹配的接口</div>'
+    }
     <div class="nav-meta">
       <div>项目：<b>${escapeHtml(view.project.name)}</b></div>
       <div>接口数：<b>${apiCount}</b></div>
