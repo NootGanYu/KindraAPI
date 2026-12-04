@@ -21,6 +21,21 @@ async function freePort(): Promise<number> {
   return port
 }
 
+/** 从分享页/HTML 导出中取出包含指定片段的 <pre>，反转义后解析为 JSON。 */
+function displayedJson(page: string, marker: string): any {
+  const blocks = [...page.matchAll(/<pre>([\s\S]*?)<\/pre>/g)].map(match =>
+    match[1]
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&amp;/g, '&')
+  )
+  const block = blocks.find(text => text.includes(marker))
+  assert(block, `response example pre containing ${marker}`)
+  return JSON.parse(block!)
+}
+
 async function main(): Promise<void> {
   assert.equal(
     pickLanAddress([
@@ -241,6 +256,84 @@ async function main(): Promise<void> {
     assert(operation.parameters.some((p: any) => p.name === 'id'))
     assert(operation.parameters.some((p: any) => p.name === 'disabled' && p.required === false))
     assert(!operation.requestBody)
+
+    // 响应示例补全：raw 优先、非必填补齐、空数组出元素、未登记字段保留；仅展示、不写回 raw。
+    const filledDefinition = {
+      source_key: 'smoke.filled.example',
+      name: '响应补全验证',
+      method: 'GET',
+      url: 'http://localhost/filled/example',
+      description: '验证分享响应示例按字段文档补全',
+      body: { mode: 'none' },
+      success_response: {
+        raw: { success: true, data: { items: [], kept: 'raw-value', extra: 42 } },
+        field_docs: [
+          { path: 'success', type: 'boolean', required: true, nullable: false, enum: null, description: '成功标识' },
+          { path: 'data', type: 'object', required: true, nullable: false, enum: null, description: '数据对象' },
+          { path: 'data.items', type: 'array', required: true, nullable: false, enum: null, description: '条目列表' },
+          { path: 'data.items[]', type: 'object', required: true, nullable: false, enum: null, description: '条目' },
+          { path: 'data.items[].id', type: 'integer', required: true, nullable: false, enum: null, description: '条目标识' },
+          { path: 'data.items[].label', type: 'string', required: false, nullable: true, enum: null, description: '条目名称', example: '示例标签' },
+          { path: 'data.items[].kind', type: 'string', required: false, nullable: true, enum: ['alpha', 'beta'], enum_descriptions: ['甲', '乙'], description: '条目种类' },
+          { path: 'data.items[].count', type: 'integer', required: false, nullable: true, enum: null, description: '条目数量', default: 7 },
+          { path: 'data.items[].active', type: 'boolean', required: false, nullable: true, enum: null, description: '是否启用' },
+          { path: 'data.kept', type: 'string', required: false, nullable: false, enum: null, description: '已有值' },
+          { path: 'data.extra', type: 'integer', required: false, nullable: false, enum: null, description: '稍后移除文档的字段' },
+          { path: 'data.note', type: 'string', required: false, nullable: true, enum: null, description: '补入的说明字段' },
+          { path: 'page', type: 'integer', required: true, nullable: false, enum: null, description: '页码' }
+        ]
+      }
+    }
+    const filled = await call('upsert_api', filledDefinition)
+    const filledId = filled.target_id
+    // 构造真实历史数据：raw 中存在、字段文档未登记的字段必须原样保留。
+    const documented = store.getTarget(project.project_id, filledId)!
+    documented.response!.example![0].field_docs = documented.response!.example![0].field_docs!.filter(
+      doc => doc.pointer !== '/data/extra'
+    )
+    store.saveTarget(project.project_id, documented)
+    const filledPage = await (await fetch(`${base}/a/${filledId}`)).text()
+    const filledShown = displayedJson(filledPage, '"extra": 42')
+    assert.equal(filledShown.success, true, 'raw value is kept')
+    assert.equal(filledShown.data.kept, 'raw-value', 'raw registered value wins')
+    assert.equal(filledShown.data.extra, 42, 'raw field without documentation is kept')
+    assert.equal(filledShown.page, 0, 'missing field is filled with its type placeholder')
+    assert.equal(filledShown.data.note, '', 'nullable non-required string is not filled with null')
+    assert.equal(filledShown.data.items.length, 1, 'empty array becomes one element')
+    const filledItem = filledShown.data.items[0]
+    assert.equal(filledItem.id, 0, 'integer element placeholder')
+    assert.equal(filledItem.label, '示例标签', 'example beats default and enum')
+    assert.equal(filledItem.kind, 'alpha', 'enum[0] is used when example/default are absent')
+    assert.equal(filledItem.count, 7, 'default is used before type placeholder')
+    assert.equal(filledItem.active, false, 'boolean placeholder is not null')
+    const filledStored = store.getTarget(project.project_id, filledId)!
+    assert.deepEqual(
+      JSON.parse(filledStored.response!.example![0].raw!),
+      { success: true, data: { items: [], kept: 'raw-value', extra: 42 } },
+      'fill must not write back the persisted raw'
+    )
+    const filledTarget = store.getTarget(project.project_id, filledId)!
+    filledTarget.response!.example!.push({
+      example_id: 'existing-item',
+      expect: { code: 200 },
+      raw: JSON.stringify({ data: { items: [{ id: 9 }], kept: 'second' } }),
+      field_docs: structuredClone(filledStored.response!.example![0].field_docs!)
+    })
+    store.saveTarget(project.project_id, filledTarget)
+    const existingPage = await (await fetch(`${base}/a/${filledId}`)).text()
+    const existingShown = displayedJson(existingPage, '"id": 9')
+    assert.equal(existingShown.data.items.length, 1, 'existing array elements are kept')
+    assert.equal(existingShown.data.items[0].id, 9, 'existing element value wins')
+    assert.equal(existingShown.data.items[0].label, '示例标签', 'existing element missing fields are filled')
+    assert.equal(existingShown.data.kept, 'second', 'second example keeps its own raw value')
+    const filledHtmlExport = await (await fetch(`${base}/a/${filledId}/download?format=html`)).text()
+    assert.deepEqual(
+      displayedJson(filledHtmlExport, '"extra": 42'),
+      filledShown,
+      'HTML export uses the same filled response example'
+    )
+    const filledMarkdown = await (await fetch(`${base}/a/${filledId}/download?format=md`)).text()
+    assert(filledMarkdown.includes('"items": []'), 'Markdown keeps the real raw example')
 
     const setVersion = (openapi_version: '3.1' | '3.0' | '2.0'): void => {
       store.updateDocShare(project.project_id, share.share_id, {

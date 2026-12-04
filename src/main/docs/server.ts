@@ -25,6 +25,7 @@ import * as store from '../storage/store'
 import { sendRequest } from '../request/executor'
 import { descriptionToHtml, htmlToText } from '@shared/richText'
 import { buildFieldRows, buildFieldSchema, typeLabel, type JsonFieldRow } from '@shared/jsonFields'
+import { fillResponseExample } from '@shared/responseExample'
 import { createZip } from './zip'
 import { DEBUG_SCRIPT } from './debug-client'
 import { SHARE_SCRIPT } from './share-client'
@@ -749,6 +750,13 @@ function renderResponseExample(
   const name = example.expect?.name || ''
   const contentType = example.expect?.content_type || ''
   const raw = example.raw ?? ''
+  // 响应示例按字段文档补全仅用于展示；下方字段表仍使用真实 raw。
+  const filledDisplay = fillResponseExample(raw, example.field_docs)
+  const exampleBody = raw
+    ? `<pre>${escapeHtml(
+        filledDisplay.ok ? JSON.stringify(filledDisplay.value, null, 2) : pretty(raw)
+      )}</pre>`
+    : '<span class="muted">暂未提供响应体示例</span>'
   const headerParams = activeParams(example.headers ?? example.raw_parameter ?? [])
   const cookies = activeParams(example.cookies ?? [])
   const request = example.request
@@ -791,7 +799,7 @@ ${contentType ? `<span class="ctype mono">${escapeHtml(contentType)}</span>` : '
 </div>
 <div class="example-body">
 ${renderWarning(warnings, raw)}
-${raw ? `<pre>${escapeHtml(pretty(raw))}</pre>` : '<span class="muted">暂未提供响应体示例</span>'}
+${exampleBody}
 ${renderFieldDocsTable(buildFieldRows(raw, example.field_docs ?? []).exportedRows, '响应字段说明')}${headerBlock}${cookieBlock}${requestBlock}
 </div>
 </div>`
