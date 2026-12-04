@@ -12,6 +12,7 @@ import { createCustomAttribute, createDocSettings, createTarget } from '../src/s
 import { startMcpServer, stopMcpServer } from '../src/main/mcp/server'
 import { getDocServiceStatus, startDocServer, stopDocServer } from '../src/main/docs/server'
 import { pickLanAddress } from '../src/shared/lanAddress'
+import { fillResponseExample } from '../src/shared/responseExample'
 
 async function freePort(): Promise<number> {
   const probe = net.createServer()
@@ -71,7 +72,54 @@ function displayedJson(page: string, marker: string): any {
   return JSON.parse(pre!)
 }
 
+/** 响应示例补全的纯函数回归：容器级 example/default 只作值来源，仍按文档补齐子字段；保留字段名不污染原型。 */
+function testResponseExampleFilling(): void {
+  const containerExample = fillResponseExample('{}', [
+    { pointer: '/data', type: 'object', required: true, nullable: false, enum: null, description: '数据对象', example: { a: 1 } },
+    { pointer: '/data/a', type: 'integer', required: true, nullable: false, enum: null, description: '甲' },
+    { pointer: '/data/b', type: 'string', required: false, nullable: false, enum: null, description: '乙' }
+  ])
+  assert.deepEqual(
+    containerExample.value,
+    { data: { a: 1, b: '' } },
+    'object example seeds documented values and still fills missing documented child fields'
+  )
+
+  const containerDefault = fillResponseExample('{}', [
+    { pointer: '/meta', type: 'object', required: true, nullable: false, enum: null, description: '元数据', default: { total: 3 } },
+    { pointer: '/meta/total', type: 'integer', required: true, nullable: false, enum: null, description: '总数' },
+    { pointer: '/meta/note', type: 'string', required: false, nullable: false, enum: null, description: '备注', default: 'n/a' }
+  ])
+  assert.deepEqual(
+    containerDefault.value,
+    { meta: { total: 3, note: 'n/a' } },
+    'object default seeds documented values and still fills missing documented child fields'
+  )
+
+  const elementExample = fillResponseExample('{}', [
+    { pointer: '/rows', type: 'array', required: true, nullable: false, enum: null, description: '行' },
+    { pointer: '/rows/*', type: 'object', required: true, nullable: false, enum: null, description: '行元素', example: { id: 1 } },
+    { pointer: '/rows/*/id', type: 'integer', required: true, nullable: false, enum: null, description: '编号' },
+    { pointer: '/rows/*/name', type: 'string', required: false, nullable: false, enum: null, description: '名称' }
+  ])
+  assert.deepEqual(
+    elementExample.value,
+    { rows: [{ id: 1, name: '' }] },
+    'array element example seeds documented values and still fills missing documented child fields'
+  )
+
+  const proto = fillResponseExample('{}', [
+    { pointer: '/__proto__', type: 'string', required: false, nullable: false, enum: null, description: '保留字字段' }
+  ])
+  const protoValue = proto.value as Record<string, unknown>
+  assert.equal(Object.getPrototypeOf(protoValue), Object.prototype, '__proto__ field must not replace the instance prototype')
+  assert.equal(Object.prototype.hasOwnProperty.call(protoValue, '__proto__'), true, '__proto__ field must be an own property')
+  assert.equal((protoValue as { __proto__?: unknown }).__proto__, '', '__proto__ field keeps its filled value')
+  assert.ok(JSON.stringify(protoValue).includes('"__proto__"'), '__proto__ field survives JSON serialization')
+}
+
 async function main(): Promise<void> {
+  testResponseExampleFilling()
   assert.equal(
     pickLanAddress([
       { name: 'OpenVPN Wintun', address: '10.8.0.6', family: 'IPv4' },
@@ -401,6 +449,14 @@ async function main(): Promise<void> {
     }
     assert(filledPage.includes('.annot-scroll{overflow-x:auto'), 'annotated view scrolls horizontally on narrow screens')
     assert(filledPage.includes('min-width:700px'), 'annotated view keeps two columns without stacking')
+    assert(
+      !/\.annot\{[^}]*table-layout:fixed/.test(filledPage),
+      'annotated table must not use fixed layout, which lets long lines cover the description column'
+    )
+    assert(
+      /\.annot\{[^}]*table-layout:auto/.test(filledPage),
+      'annotated table grows with content so the outer scroll container can scroll horizontally'
+    )
     assert.equal(annotatedBlocks(filledHtmlExport).length, 2, 'HTML export renders the same annotated blocks')
 
     // 非 JSON 响应体降级为普通代码块，不注解、不报错、不空白。

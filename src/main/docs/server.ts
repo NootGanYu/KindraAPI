@@ -569,7 +569,7 @@ pre{margin:8px 0 0;padding:13px 15px;background:var(--code);border:1px solid var
 .example .example-body{padding:12px 14px}
 .example pre{margin:0;border:none;background:transparent;padding:0}
 .annot-scroll{overflow-x:auto;margin-top:8px}
-.annot{width:100%;min-width:700px;border-collapse:collapse;table-layout:fixed;font:12.5px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:#fff}
+.annot{width:100%;min-width:700px;border-collapse:collapse;table-layout:auto;font:12.5px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:#fff}
 .annot td{border:0;border-bottom:1px solid #efe9dc;padding:0 12px;vertical-align:top;white-space:pre;word-break:normal}
 .annot tr:last-child td{border-bottom:0}
 .annot .annot-ln{width:52px;background:var(--code);color:#b6ab97;text-align:right;font-variant-numeric:tabular-nums;user-select:none;white-space:nowrap;padding:0 10px}

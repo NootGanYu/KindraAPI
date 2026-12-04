@@ -102,7 +102,13 @@ function fillObject(node: DocNode, raw: Record<string, unknown> | undefined): Re
   for (const [token, child] of node.children) {
     if (token === '*') continue
     const hasRaw = raw ? Object.prototype.hasOwnProperty.call(raw, token) : false
-    result[token] = fillNode(child, hasRaw ? raw![token] : undefined, hasRaw)
+    // defineProperty 而非赋值：字段名为 "__proto__" 时也写成普通自有属性，不触发原型 setter、不丢字段。
+    Object.defineProperty(result, token, {
+      value: fillNode(child, hasRaw ? raw![token] : undefined, hasRaw),
+      enumerable: true,
+      writable: true,
+      configurable: true
+    })
   }
   return result
 }
@@ -110,7 +116,12 @@ function fillObject(node: DocNode, raw: Record<string, unknown> | undefined): Re
 function fillNode(node: DocNode, rawValue: unknown, hasRaw: boolean): unknown {
   if (!hasRaw) {
     const picked = documentedValue(node.doc)
-    if (picked.present) return picked.value
+    if (picked.present) {
+      // example/default 只作值来源：容器仍按字段文档补齐缺失子字段（example/default 值优先），标量直接返回。
+      if (Array.isArray(picked.value)) return fillArray(node, picked.value)
+      if (isPlainObject(picked.value)) return fillObject(node, picked.value)
+      return picked.value
+    }
   }
   // raw 的结构与值优先；结构缺省时再按字段文档合成。
   if (Array.isArray(rawValue)) return fillArray(node, rawValue)
