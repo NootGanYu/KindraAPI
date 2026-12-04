@@ -211,6 +211,18 @@ async function main(): Promise<void> {
     const share = store.createDocShare(project.project_id, { name: '文档验证', scope: 'project', target_ids: [], settings: createDocSettings({ openapi: true }) })
     const base = `http://127.0.0.1:${docPort}/share/${share.share_id}`
     const html = await (await fetch(`${base}/a/${id}`)).text()
+    const docLayoutRule = html.match(/\.doc-layout\{([^}]*)\}/)?.[1] ?? ''
+    const docNavRule = html.match(/\.doc-nav\{([^}]*)\}/)?.[1] ?? ''
+    const docFooterRule = html.match(/\.doc-footer\{([^}]*)\}/)?.[1] ?? ''
+    assert(!html.includes('max-width:1340px'), 'doc reader layout must not cap width at 1340px')
+    assert(docLayoutRule.includes('display:flex') && docLayoutRule.includes('align-items:flex-start'), 'doc reader layout keeps full-width flex')
+    assert(!/\bmax-width\b/.test(docLayoutRule) && !/margin\s*:\s*0\s+auto/.test(docLayoutRule), 'doc reader layout is neither width-capped nor auto-centered')
+    assert(docNavRule.includes('width:274px'), 'doc nav keeps its 274px width')
+    assert(docNavRule.includes('padding:22px 14px 60px 16px'), 'doc nav hugs the left edge')
+    assert(docFooterRule.includes('padding:0 44px 40px 318px'), 'doc footer stays aligned with the article column')
+    assert(!/\bmax-width\b/.test(docFooterRule), 'doc footer has no width cap')
+    assert(html.includes('@media (max-width:900px)'), 'responsive breakpoint is preserved')
+    assert(!html.includes('max-width:780px'), 'hero description text is full width')
     for (const text of ['响应字段说明', '新的状态说明', '待审核', '不在示例中的字段', '未启用也应显示', 'Query 参数', 'order_001', '无请求体', '可为 null', '待补充']) assert(html.includes(text), text)
     const markdown = await (await fetch(`${base}/download?format=md`)).text()
     assert(markdown.includes('新的状态说明') && markdown.includes('待审核'))

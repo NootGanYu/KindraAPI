@@ -444,8 +444,8 @@ code,pre,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .chip.password{color:#3d6fa8;background:#eef5fd;border-color:#cfe1f5}
 .chip.type{color:#8a6b3b;background:#f6efe2;border-color:#e7d8bd}
 .chip.expired{color:var(--red);background:#fdf0ee;border-color:#f3cfc9}
-.doc-layout{display:flex;max-width:1340px;margin:0 auto;align-items:flex-start}
-.doc-nav{width:274px;flex:none;position:sticky;top:56px;height:calc(100vh - 56px);overflow:auto;padding:22px 14px 60px 24px;border-right:1px solid var(--line)}
+.doc-layout{display:flex;align-items:flex-start}
+.doc-nav{width:274px;flex:none;position:sticky;top:56px;height:calc(100vh - 56px);overflow:auto;padding:22px 14px 60px 16px;border-right:1px solid var(--line)}
 .nav-title{font-size:11.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:0 0 10px 8px}
 .nav-folder{margin:2px 0}
 .nav-folder>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:5px;color:var(--text);font-size:13px;user-select:none}
@@ -466,7 +466,7 @@ code,pre,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .doc-main{flex:1;min-width:0;padding:30px 44px 90px}
 .hero{padding:4px 0 20px;border-bottom:1px solid var(--line);margin-bottom:24px}
 .hero h1{margin:0 0 10px;font-size:26px;line-height:1.3;letter-spacing:-.01em}
-.hero p{margin:0;color:var(--text);max-width:780px}
+.hero p{margin:0;color:var(--text)}
 .hero .hero-meta{margin-top:14px;display:flex;gap:14px;flex-wrap:wrap;color:var(--muted);font-size:12px}
 .section-title{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:30px 0 12px}
 .api-card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:24px 26px;margin:16px 0;box-shadow:0 1px 2px rgba(70,55,30,.03)}
@@ -569,7 +569,7 @@ pre{margin:8px 0 0;padding:13px 15px;background:var(--code);border:1px solid var
 details.raw-request{margin-top:12px;border-top:1px dashed var(--line);padding-top:10px}
 details.raw-request summary{cursor:pointer;color:var(--gold);font-size:12.5px}
 .empty{padding:40px;text-align:center;color:var(--muted);background:#fff;border:1px dashed var(--line);border-radius:10px}
-.doc-footer{max-width:1340px;margin:0 auto;padding:0 44px 40px 318px;color:var(--muted);font-size:11.5px}
+.doc-footer{padding:0 44px 40px 318px;color:var(--muted);font-size:11.5px}
 .muted{color:var(--muted)}
 .breadcrumb{display:flex;align-items:center;gap:6px;flex-wrap:wrap;color:var(--muted);font-size:12.5px;margin-bottom:14px}
 .breadcrumb a{color:var(--gold)}
