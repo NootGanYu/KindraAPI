@@ -97,6 +97,53 @@ app.whenReady().then(async () => {
     fs.writeFileSync(sessionFile(), '{ not json', 'utf8')
     assert.deepEqual(store.getUiSession(), createEmptyUiSession())
 
+    // 写路径不能把读取失败当作空会话：损坏文件先备份，再重建。
+    store.saveUiSessionProject({
+      projectId: project.project_id,
+      lastProjectId: project.project_id,
+      patch: { ...createDefaultProjectSession(), tabs: ['r1'], activeId: 'r1' }
+    })
+    assert.ok(
+      fs.readdirSync(path.dirname(sessionFile())).some((name) =>
+        name.startsWith('ui_session.json.corrupt-')
+      ),
+      'corrupt session should be backed up before rewrite'
+    )
+    session = store.getUiSession()
+    assert.deepEqual(session.projects[project.project_id].tabs, ['r1'])
+
+    // 保存旧项目现场时可单独指定“上次项目”，供切换项目时立即指向新项目。
+    const third = store.createProjectWithDefaults('项目 C')
+    store.saveUiSessionProject({
+      projectId: third.project_id,
+      lastProjectId: third.project_id,
+      patch: createDefaultProjectSession()
+    })
+    store.saveUiSessionProject({
+      projectId: project.project_id,
+      lastProjectId: third.project_id,
+      patch: { ...createDefaultProjectSession(), tabs: ['t1', 't2'], activeId: 't2' }
+    })
+    session = store.getUiSession()
+    assert.equal(session.lastProjectId, third.project_id)
+    assert.equal(session.projects[project.project_id].activeId, 't2')
+
+    // 读取错误（非文件缺失）时不得写回空会话：本次写入应失败且原文件不变。
+    const beforeUnreadable = fs.readFileSync(sessionFile(), 'utf8')
+    fs.chmodSync(sessionFile(), 0o000)
+    try {
+      assert.throws(() =>
+        store.saveUiSessionProject({
+          projectId: project.project_id,
+          lastProjectId: project.project_id,
+          patch: createDefaultProjectSession()
+        })
+      )
+    } finally {
+      fs.chmodSync(sessionFile(), 0o600)
+    }
+    assert.equal(fs.readFileSync(sessionFile(), 'utf8'), beforeUnreadable)
+
     finish(true, 'ui-session-store-smoke: all assertions passed')
   } catch (error) {
     finish(false, error instanceof Error ? `${error.name}: ${error.message}\n${error.stack}` : String(error))

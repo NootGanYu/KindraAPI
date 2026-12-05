@@ -103,6 +103,12 @@ export default function ApisPage(): JSX.Element {
   const [splitDir, setSplitDir] = useState<SplitDir>(() =>
     getProjectSession(projectId ?? null).splitDir === 'horizontal' ? 'horizontal' : 'vertical'
   )
+  // 切换项目时页面不重新挂载，模式与分屏需要按新项目重读，避免沿用上一个项目的值。
+  useEffect(() => {
+    const saved = getProjectSession(projectId ?? null)
+    setMode((MODES as readonly string[]).includes(saved.mode) ? (saved.mode as Mode) : '调试')
+    setSplitDir(saved.splitDir === 'horizontal' ? 'horizontal' : 'vertical')
+  }, [projectId])
   const [debugToolbar, setDebugToolbar] = useState<HTMLDivElement | null>(null)
   const tabScrollRef = useRef<HTMLDivElement | null>(null)
   const [tabOverflow, setTabOverflow] = useState(false)

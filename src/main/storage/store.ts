@@ -80,6 +80,7 @@ import {
 } from '@shared/targetSync'
 import {
   UI_SESSION_VERSION,
+  createEmptyUiSession,
   normalizeUiProjectSession,
   normalizeUiSession,
   type UiSession,
@@ -277,7 +278,12 @@ export function deleteProject(projectId: string): boolean {
     force: true
   })
   writeRegistry(entries.filter((item) => item.project_id !== projectId))
-  removeUiSessionProject(projectId)
+  try {
+    removeUiSessionProject(projectId)
+  } catch (error) {
+    // 项目数据已删除；会话清理失败不应回报“删除失败”。
+    console.error('Failed to clear UI session for deleted project:', error)
+  }
   return true
 }
 
@@ -1350,10 +1356,37 @@ export function getUiSession(): UiSession {
   return normalizeUiSession(readJson<unknown>(uiSessionPath(), null))
 }
 
+/**
+ * 写入前读取：读失败不能当成“空会话”写回，否则一次 EACCES/EBUSY 就会清空所有项目。
+ * - 文件不存在：首次启动，返回空会话。
+ * - JSON 损坏：把原文件备份为 .corrupt-<时间戳>.bak，再以空会话重建，原数据可人工恢复。
+ * - 其他读取错误：抛错，由调用方跳过本次写入。
+ */
+function readUiSessionForWrite(): UiSession {
+  const file = uiSessionPath()
+  let raw: string
+  try {
+    raw = fs.readFileSync(file, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return createEmptyUiSession()
+    throw error
+  }
+  try {
+    return normalizeUiSession(JSON.parse(raw))
+  } catch {
+    try {
+      fs.renameSync(file, `${file}.corrupt-${Date.now()}.bak`)
+    } catch {
+      // 备份失败也不能阻止后续写入。
+    }
+    return createEmptyUiSession()
+  }
+}
+
 /** 写入单个项目的工作现场增量；窗口状态由主进程单独维护，不受渲染层写入影响。 */
 export function saveUiSessionProject(input: UiSessionSaveInput): UiSession {
   const projectId = assertId(input.projectId, 'project_id')
-  const session = getUiSession()
+  const session = readUiSessionForWrite()
   session.projects[projectId] = normalizeUiProjectSession(input.patch)
   if (input.lastProjectId && ID_RE.test(input.lastProjectId)) {
     session.lastProjectId = input.lastProjectId
@@ -1365,7 +1398,7 @@ export function saveUiSessionProject(input: UiSessionSaveInput): UiSession {
 
 /** 保存窗口尺寸/位置/最大化；主进程在 resize/move/close 节流调用。 */
 export function saveUiWindowState(window: UiWindowState): UiSession {
-  const session = getUiSession()
+  const session = readUiSessionForWrite()
   session.window = window
   session.version = UI_SESSION_VERSION
   writeJson(uiSessionPath(), session)
@@ -1374,9 +1407,12 @@ export function saveUiWindowState(window: UiWindowState): UiSession {
 
 /** 删除项目时清理其工作现场记录。 */
 export function removeUiSessionProject(projectId: string): void {
-  const session = getUiSession()
-  if (session.projects[projectId]) delete session.projects[projectId]
-  if (session.lastProjectId === projectId) session.lastProjectId = null
+  const session = readUiSessionForWrite()
+  const hadProject = Boolean(session.projects[projectId])
+  const wasLast = session.lastProjectId === projectId
+  if (!hadProject && !wasLast) return
+  if (hadProject) delete session.projects[projectId]
+  if (wasLast) session.lastProjectId = null
   session.version = UI_SESSION_VERSION
   writeJson(uiSessionPath(), session)
 }
