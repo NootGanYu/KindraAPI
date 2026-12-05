@@ -78,6 +78,14 @@ import {
   type TargetSaveOutcome,
   type TargetSnapshot
 } from '@shared/targetSync'
+import {
+  UI_SESSION_VERSION,
+  normalizeUiProjectSession,
+  normalizeUiSession,
+  type UiSession,
+  type UiSessionSaveInput,
+  type UiWindowState
+} from '@shared/uiSession'
 import { recordModelChange, recordTargetChange } from './changes'
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -194,7 +202,15 @@ export function createProjectWithDefaults(name: string): Project {
 export function ensureDefaultProject(): Project {
   ensureDirs()
   const projects = listProjects()
-  if (projects.length > 0) return projects[0]
+  if (projects.length > 0) {
+    // 优先回到上次使用的项目；记录失效或项目已删除时退回注册表第一个。
+    const lastProjectId = getUiSession().lastProjectId
+    if (lastProjectId) {
+      const last = projects.find((project) => project.project_id === lastProjectId)
+      if (last) return last
+    }
+    return projects[0]
+  }
   return createProjectWithDefaults('默认项目')
 }
 
@@ -261,6 +277,7 @@ export function deleteProject(projectId: string): boolean {
     force: true
   })
   writeRegistry(entries.filter((item) => item.project_id !== projectId))
+  removeUiSessionProject(projectId)
   return true
 }
 
@@ -1319,6 +1336,49 @@ export function getSettings(): AppSettings {
 export function saveSettings(settings: AppSettings): AppSettings {
   writeJson(settingsPath(), settings)
   return settings
+}
+
+// ---------------------------------------------------------------------------
+// UI session（工作现场）
+
+function uiSessionPath(): string {
+  return path.join(getPaths().localRoot, 'settings', 'ui_session.json')
+}
+
+/** 读取工作现场；文件缺失或损坏时按默认值容错，不阻塞启动。 */
+export function getUiSession(): UiSession {
+  return normalizeUiSession(readJson<unknown>(uiSessionPath(), null))
+}
+
+/** 写入单个项目的工作现场增量；窗口状态由主进程单独维护，不受渲染层写入影响。 */
+export function saveUiSessionProject(input: UiSessionSaveInput): UiSession {
+  const projectId = assertId(input.projectId, 'project_id')
+  const session = getUiSession()
+  session.projects[projectId] = normalizeUiProjectSession(input.patch)
+  if (input.lastProjectId && ID_RE.test(input.lastProjectId)) {
+    session.lastProjectId = input.lastProjectId
+  }
+  session.version = UI_SESSION_VERSION
+  writeJson(uiSessionPath(), session)
+  return session
+}
+
+/** 保存窗口尺寸/位置/最大化；主进程在 resize/move/close 节流调用。 */
+export function saveUiWindowState(window: UiWindowState): UiSession {
+  const session = getUiSession()
+  session.window = window
+  session.version = UI_SESSION_VERSION
+  writeJson(uiSessionPath(), session)
+  return session
+}
+
+/** 删除项目时清理其工作现场记录。 */
+export function removeUiSessionProject(projectId: string): void {
+  const session = getUiSession()
+  if (session.projects[projectId]) delete session.projects[projectId]
+  if (session.lastProjectId === projectId) session.lastProjectId = null
+  session.version = UI_SESSION_VERSION
+  writeJson(uiSessionPath(), session)
 }
 
 // ---------------------------------------------------------------------------

@@ -1,8 +1,15 @@
 import { connectAgentDraftSync, flushAgentDrafts } from './agentDraftSync'
 import { useEffect, useRef, useState } from 'react'
-import { Navigate, Route, Routes } from 'react-router-dom'
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { UI_SESSION_ROUTES } from '@shared/uiSession'
 import { App as AntApp, Spin } from 'antd'
 import { connectDataSync, connectTargetSync, useApp } from './store'
+import {
+  connectUiSessionRecorder,
+  flushUiSession,
+  getProjectSession,
+  setSessionRoute
+} from './session'
 import TargetSyncGuard from './components/TargetSyncGuard'
 import TopBar from './components/TopBar'
 import LeftNav from './components/LeftNav'
@@ -16,9 +23,44 @@ import GitPage from './pages/GitPage'
 import MqttPage from './pages/MqttPage'
 import AgentDock from './components/AgentDock'
 
+/**
+ * 未知路径的兜底：首次进入（`/`）跳到上次路由，其余未知路径回 `/apis`。
+ * 这样恢复路由只发生一次，不会和记录逻辑互相覆盖。
+ */
+function SessionRouteFallback(): JSX.Element {
+  const { pathname } = useLocation()
+  const projectId = useApp((s) => s.project?.project_id ?? null)
+  const target = pathname === '/' && projectId ? getProjectSession(projectId).route : '/apis'
+  return <Navigate to={target} replace />
+}
+
+/** 只记录用户实际停留的已知路由；切换项目后的第一次效果不写入。 */
+function SessionRouteRecorder(): JSX.Element {
+  const { pathname } = useLocation()
+  const projectId = useApp((s) => s.project?.project_id ?? null)
+  const lastProject = useRef<string | null>(null)
+
+  useEffect(() => {
+    if (!projectId) {
+      lastProject.current = null
+      return
+    }
+    // 切换项目时不把旧项目的当前路由写进新项目。
+    if (lastProject.current !== projectId) {
+      lastProject.current = projectId
+      return
+    }
+    if (!(UI_SESSION_ROUTES as readonly string[]).includes(pathname)) return
+    setSessionRoute(projectId, pathname)
+  }, [projectId, pathname])
+
+  return <></>
+}
+
 function Shell(): JSX.Element {
   return (
     <div className="app-shell">
+      <SessionRouteRecorder />
       <TopBar />
       <div className="shell">
         <LeftNav />
@@ -32,7 +74,7 @@ function Shell(): JSX.Element {
             <Route path="/automation" element={<AutomationPage />} />
             <Route path="/git" element={<GitPage />} />
             <Route path="/mqtt" element={<MqttPage />} />
-            <Route path="*" element={<Navigate to="/apis" replace />} />
+            <Route path="*" element={<SessionRouteFallback />} />
           </Routes>
         </div>
       </div>
@@ -44,6 +86,20 @@ function Shell(): JSX.Element {
 function QuitGuard(): JSX.Element {
   const { message, modal } = AntApp.useApp()
   const closing = useRef(false)
+
+  useEffect(() => {
+    const offHidden = window.api.app.onWindowHidden(() => {
+      void flushUiSession()
+    })
+    const onBeforeUnload = (): void => {
+      void flushUiSession()
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => {
+      offHidden()
+      window.removeEventListener('beforeunload', onBeforeUnload)
+    }
+  }, [])
 
   useEffect(() => {
     return window.api.app.onRequestClose(() => {
@@ -78,6 +134,7 @@ function QuitGuard(): JSX.Element {
             const saved = await window.api.agent.saveManualDraftOnQuit(state.project.project_id, state.drafts[tab.id], state.baselines[tab.id]?.revision ?? '')
             if (!saved.ok) throw new Error(saved.error)
           }
+          await flushUiSession()
           await window.api.app.confirmClose()
         } catch (error) {
           // 保存失败时不退出，避免丢失未保存内容；用户可修正后再次关闭。
@@ -101,8 +158,9 @@ export default function App(): JSX.Element {
     const off = connectTargetSync()
     const offData = connectDataSync()
     const offAgent = connectAgentDraftSync()
+    const offSession = connectUiSessionRecorder()
     init().catch((e: Error) => setError(e.message))
-    return () => { off(); offData(); offAgent() }
+    return () => { off(); offData(); offAgent(); offSession() }
   }, [init])
 
   if (error) {

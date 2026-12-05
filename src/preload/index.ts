@@ -98,6 +98,10 @@ const api = {
     onChanged: (callback: (event: unknown) => void) => subscribe('agent:changed', callback)
   },
   paths: () => invoke('app:paths'),
+  session: {
+    get: () => invoke('session:get'),
+    save: (input: unknown) => invoke('session:save', input)
+  },
   app: {
     version: () => invoke('app:version'),
     openPath: (targetPath: string) => invoke('app:openPath', targetPath),
@@ -105,6 +109,7 @@ const api = {
     openExternal: (url: string) => invoke('app:openExternal', url),
     relaunch: () => invoke('app:relaunch'),
     onRequestClose: (callback: () => void) => subscribe('app:request-close', callback),
+    onWindowHidden: (callback: () => void) => subscribe('app:window-hidden', callback),
     onCloseTabShortcut: (callback: () => void) => subscribe('app:close-tab', callback),
     confirmClose: () => invoke('app:confirm-close'),
     cancelClose: () => invoke('app:cancel-close')

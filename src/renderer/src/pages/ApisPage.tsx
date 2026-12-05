@@ -34,8 +34,10 @@ import {
   ShareAltOutlined
 } from '@ant-design/icons'
 import type { Target, TargetSummary, TargetTransferMode } from '@shared/types'
+import { UI_SESSION_MODES as MODES, type UiSessionMode as Mode } from '@shared/uiSession'
 import { methodColor, methodLabel } from '@shared/httpMethods'
 import { useApp } from '../store'
+import { getProjectSession, setSessionMode, setSessionSplitDir } from '../session'
 import ApiTree from '../components/ApiTree'
 import RequestEditor from '../components/RequestEditor'
 import ApiStatusControl from '../components/ApiStatusControl'
@@ -65,8 +67,6 @@ const ENTRIES = [
   { label: '导入项目', color: '#fa8c16', icon: <FolderAddOutlined /> }
 ]
 
-const MODES = ['设计', '调试', '接口用例', '一键压测', 'Mock'] as const
-type Mode = (typeof MODES)[number]
 type SplitDir = 'vertical' | 'horizontal'
 
 export default function ApisPage(): JSX.Element {
@@ -96,8 +96,13 @@ export default function ApisPage(): JSX.Element {
 
   const [creating, setCreating] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
-  const [mode, setMode] = useState<Mode>('调试')
-  const [splitDir, setSplitDir] = useState<SplitDir>('vertical')
+  const [mode, setMode] = useState<Mode>(() => {
+    const saved = getProjectSession(projectId ?? null).mode
+    return (MODES as readonly string[]).includes(saved) ? (saved as Mode) : '调试'
+  })
+  const [splitDir, setSplitDir] = useState<SplitDir>(() =>
+    getProjectSession(projectId ?? null).splitDir === 'horizontal' ? 'horizontal' : 'vertical'
+  )
   const [debugToolbar, setDebugToolbar] = useState<HTMLDivElement | null>(null)
   const tabScrollRef = useRef<HTMLDivElement | null>(null)
   const [tabOverflow, setTabOverflow] = useState(false)
@@ -584,7 +589,10 @@ export default function ApisPage(): JSX.Element {
                       <button
                         key={item}
                         className={mode === item ? 'active' : ''}
-                        onClick={() => setMode(item)}
+                        onClick={() => {
+                          setMode(item)
+                          if (projectId) setSessionMode(projectId, item)
+                        }}
                       >
                         {item}
                       </button>
@@ -697,11 +705,11 @@ export default function ApisPage(): JSX.Element {
                         >
                           <button
                             className="split-toggle"
-                            onClick={() =>
-                              setSplitDir((dir) =>
-                                dir === 'vertical' ? 'horizontal' : 'vertical'
-                              )
-                            }
+                            onClick={() => {
+                              const next = splitDir === 'vertical' ? 'horizontal' : 'vertical'
+                              setSplitDir(next)
+                              if (projectId) setSessionSplitDir(projectId, next)
+                            }}
                           >
                             <LayoutOutlined style={{ fontSize: 15 }} />
                           </button>
