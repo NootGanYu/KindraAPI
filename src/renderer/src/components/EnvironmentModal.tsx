@@ -26,6 +26,11 @@ import type {
 import { createRequest } from '@shared/factories'
 import { useApp } from '../store'
 import ParamTable from './ParamTable'
+import ExternalUpdateAlert from './ExternalUpdateAlert'
+import {
+  globalRowsSignature,
+  variableRowSnapshot
+} from './variableSignatures'
 
 interface Props {
   open: boolean
@@ -52,6 +57,14 @@ interface GlobalRow {
   value: string
   initial: string
   description: string
+}
+
+function envSignature(name: string, servers: ServerRow[], rows: VarRow[]): string {
+  return JSON.stringify({
+    name,
+    servers: servers.map((item) => [item.server_id, item.name, item.uri]),
+    rows: rows.map(variableRowSnapshot)
+  })
 }
 
 function duplicateKeys(rows: Array<{ key: string }>): string[] {
@@ -98,6 +111,12 @@ export default function EnvironmentModal({
   const reloadEnvironments = useApp((s) => s.reloadEnvironments)
   const setEnv = useApp((s) => s.setEnv)
   const addEnvironment = useApp((s) => s.addEnvironment)
+  const pendingData = useApp((s) => s.pendingData)
+  const dataEpoch = useApp((s) => s.dataEpoch)
+  const dataEditing = useApp((s) => s.dataEditing)
+  const setDataEditing = useApp((s) => s.setDataEditing)
+  const clearPendingData = useApp((s) => s.clearPendingData)
+  const applyPendingData = useApp((s) => s.applyPendingData)
   const projectId = project?.project_id ?? ''
 
   const [active, setActive] = useState<Pane>({ type: 'cookies' })
@@ -111,6 +130,10 @@ export default function EnvironmentModal({
   // 全局变量
   const [globals, setGlobals] = useState<GlobalRow[]>([])
   const [globalSearch, setGlobalSearch] = useState('')
+
+  // 外部写入与本地未保存修改的基线。
+  const envBaseline = useRef('')
+  const globalsBaseline = useRef('')
 
   // 全局参数
   const [params, setParams] = useState<RequestModel>(createRequest())
@@ -142,65 +165,132 @@ export default function EnvironmentModal({
 
   useEffect(() => {
     if (!activeEnv) return
-    setEnvName(activeEnv.name)
-    setServers(
-      (activeEnv.server_list?.length
+    const nextName = activeEnv.name
+    const nextServers = (
+      activeEnv.server_list?.length
         ? activeEnv.server_list
         : [{ server_id: '1', name: 'default', uri: '', sort: 1000 }]
-      ).map((item) => ({
-        server_id: item.server_id,
-        name: item.name,
-        uri: item.uri ?? ''
-      }))
-    )
-    setEnvRows(
-      Object.entries(activeEnv.env_var_list ?? {}).map(([key, value]) => ({
-        key,
-        value: value.current_value ?? '',
-        initial: value.initial_value ?? '',
-        description: value.description ?? '',
-        checked: (value.is_checked ?? 1) > 0
-      }))
-    )
+    ).map((item) => ({
+      server_id: item.server_id,
+      name: item.name,
+      uri: item.uri ?? ''
+    }))
+    const nextRows = Object.entries(activeEnv.env_var_list ?? {}).map(([key, value]) => ({
+      key,
+      value: value.current_value ?? '',
+      initial: value.initial_value ?? '',
+      description: value.description ?? '',
+      checked: (value.is_checked ?? 1) > 0
+    }))
+    setEnvName(nextName)
+    setServers(nextServers)
+    setEnvRows(nextRows)
     setEnvSearch('')
+    envBaseline.current = envSignature(nextName, nextServers, nextRows)
   }, [activeEnv?.env_id, activeEnv?.updated_at])
 
   useEffect(() => {
-    if (!open || !projectId) return
-    if (active.type === 'globals') {
-      void window.api.globals.get(projectId).then((result) => {
+    if (!open) {
+      setDataEditing('environment', false)
+      setDataEditing('globals', false)
+      return
+    }
+    clearPendingData('environment')
+    clearPendingData('globals')
+    void reloadEnvironments().catch((error) => {
+      message.error((error as Error).message)
+    })
+  }, [open, reloadEnvironments, clearPendingData, setDataEditing, message])
+
+  useEffect(() => {
+    if (!open || !envBaseline.current) {
+      setDataEditing('environment', false)
+      return
+    }
+    setDataEditing('environment', envSignature(envName, servers, envRows) !== envBaseline.current)
+  }, [open, envName, servers, envRows, setDataEditing])
+
+  useEffect(() => {
+    if (!open || !globalsBaseline.current) {
+      setDataEditing('globals', false)
+      return
+    }
+    setDataEditing('globals', globalRowsSignature(globals) !== globalsBaseline.current)
+  }, [open, globals, setDataEditing])
+
+  // 三个面板各自拉取：只有全局变量跟随 dataEpoch.globals 变化，
+  // 全局参数与 Cookie 不会因为全局变量写入而被重拉覆盖。
+  useEffect(() => {
+    if (!open || !projectId || active.type !== 'globals') return
+    let cancelled = false
+    void window.api.globals
+      .get(projectId)
+      .then((result) => {
+        if (cancelled) return
         if (!result.ok) {
           message.error(result.error)
           return
         }
-        setGlobals(
-          Object.entries(result.data.vars).map(([key, value]) => ({
-            key,
-            value: value.current_value ?? '',
-            initial: value.initial_value ?? '',
-            description: value.description ?? ''
-          }))
-        )
+        const nextRows = Object.entries(result.data.vars).map(([key, value]) => ({
+          key,
+          value: value.current_value ?? '',
+          initial: value.initial_value ?? '',
+          description: value.description ?? ''
+        }))
+        setGlobals(nextRows)
+        globalsBaseline.current = globalRowsSignature(nextRows)
         setGlobalSearch('')
       })
-    } else if (active.type === 'globalParams') {
-      void window.api.globalParams.get(projectId).then((result) => {
+      .catch((error: Error) => {
+        if (!cancelled) message.error(error.message)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open, active.type, projectId, dataEpoch.globals, message])
+
+  useEffect(() => {
+    if (!open || !projectId || active.type !== 'globalParams') return
+    let cancelled = false
+    void window.api.globalParams
+      .get(projectId)
+      .then((result) => {
+        if (cancelled) return
         if (result.ok) setParams(result.data ?? createRequest())
         else message.error(result.error)
       })
-    } else if (active.type === 'cookies') {
-      void window.api.cookies.get(projectId).then((result) => {
+      .catch((error: Error) => {
+        if (!cancelled) message.error(error.message)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open, active.type, projectId, message])
+
+  useEffect(() => {
+    if (!open || !projectId || active.type !== 'cookies') return
+    let cancelled = false
+    void window.api.cookies
+      .get(projectId)
+      .then((result) => {
+        if (cancelled) return
         if (!result.ok) {
           message.error(result.error)
           return
         }
         updateJar(result.data)
       })
+      .catch((error: Error) => {
+        if (!cancelled) message.error(error.message)
+      })
+    return () => {
+      cancelled = true
     }
   }, [open, active.type, projectId, message])
 
   const selectEnv = (envId: string): void => {
     setActive({ type: 'env', envId })
+    clearPendingData('environment')
     void setEnv(envId)
   }
 
@@ -208,6 +298,7 @@ export default function EnvironmentModal({
     try {
       const env = await addEnvironment('新环境')
       setActive({ type: 'env', envId: env.env_id })
+      clearPendingData('environment')
       message.success('环境已创建')
     } catch (error) {
       message.error((error as Error).message)
@@ -231,7 +322,11 @@ export default function EnvironmentModal({
           message.error(result.error)
           return
         }
-        await reloadEnvironments()
+        try {
+          await reloadEnvironments()
+        } catch (error) {
+          message.error((error as Error).message)
+        }
         message.success('环境已删除')
       }
     })
@@ -277,7 +372,12 @@ export default function EnvironmentModal({
       message.error(result.error)
       return
     }
-    await reloadEnvironments()
+    try {
+      await reloadEnvironments()
+    } catch (error) {
+      message.error((error as Error).message)
+    }
+    clearPendingData('environment')
     message.success('环境已保存')
     if (closeAfter) onClose()
   }
@@ -308,6 +408,9 @@ export default function EnvironmentModal({
       message.error(result.error)
       return
     }
+    globalsBaseline.current = globalRowsSignature(globals)
+    clearPendingData('globals')
+    setDataEditing('globals', false)
     message.success('全局变量已保存')
     if (closeAfter) onClose()
   }
@@ -361,6 +464,28 @@ export default function EnvironmentModal({
     }
   }
 
+  const refreshPending = (domain: 'environment' | 'globals'): void => {
+    void applyPendingData(domain).catch((error) => {
+      message.error((error as Error).message)
+    })
+  }
+
+  // 有未保存修改时先确认，确认后才关闭；“保存并关闭”成功路径直接 onClose。
+  const requestClose = (): void => {
+    if (dataEditing.environment || dataEditing.globals) {
+      modal.confirm({
+        title: '有未保存修改',
+        content: '有未保存修改，关闭将丢弃。',
+        okText: '关闭',
+        okButtonProps: { danger: true },
+        cancelText: '取消',
+        onOk: () => onClose()
+      })
+      return
+    }
+    onClose()
+  }
+
   const filteredEnvRows = envRows
     .map((row, index) => ({ row, index }))
     .filter(({ row }) => {
@@ -398,6 +523,12 @@ export default function EnvironmentModal({
         '环境设置',
         '您可以在请求参数或者接口 URL 中引用环境变量，引用方法：{{ 变量名 }}'
       )}
+      {pendingData.environment ? (
+        <ExternalUpdateAlert
+          style={{ marginBottom: 10 }}
+          onRefresh={() => refreshPending('environment')}
+        />
+      ) : null}
       {!activeEnv ? (
         <Empty description="请选择或新建环境" />
       ) : (
@@ -593,6 +724,12 @@ export default function EnvironmentModal({
         '全局变量',
         '全局变量不受当前环境影响，只要在同一个项目下都会生效；引用方法同样是 {{变量名}}。'
       )}
+      {pendingData.globals ? (
+        <ExternalUpdateAlert
+          style={{ marginBottom: 10 }}
+          onRefresh={() => refreshPending('globals')}
+        />
+      ) : null}
       <Input
         allowClear
         prefix={<SearchOutlined />}
@@ -978,7 +1115,7 @@ export default function EnvironmentModal({
   return (
     <Modal
       open={open}
-      onCancel={onClose}
+      onCancel={requestClose}
       footer={null}
       width={1000}
       title={null}
@@ -988,7 +1125,7 @@ export default function EnvironmentModal({
     >
       <div className="env-modal-body">
         <aside className="env-modal-side">
-          <button type="button" className="env-close" onClick={onClose}>
+          <button type="button" className="env-close" onClick={requestClose}>
             <CloseOutlined />
           </button>
           <div className="env-nav-group">全局</div>

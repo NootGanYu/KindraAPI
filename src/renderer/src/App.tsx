@@ -2,7 +2,7 @@ import { connectAgentDraftSync, flushAgentDrafts } from './agentDraftSync'
 import { useEffect, useRef, useState } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { App as AntApp, Spin } from 'antd'
-import { connectTargetSync, useApp } from './store'
+import { connectDataSync, connectTargetSync, useApp } from './store'
 import TargetSyncGuard from './components/TargetSyncGuard'
 import TopBar from './components/TopBar'
 import LeftNav from './components/LeftNav'
@@ -99,9 +99,10 @@ export default function App(): JSX.Element {
 
   useEffect(() => {
     const off = connectTargetSync()
+    const offData = connectDataSync()
     const offAgent = connectAgentDraftSync()
     init().catch((e: Error) => setError(e.message))
-    return () => { off(); offAgent() }
+    return () => { off(); offData(); offAgent() }
   }, [init])
 
   if (error) {

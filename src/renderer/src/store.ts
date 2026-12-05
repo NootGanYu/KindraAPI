@@ -7,6 +7,7 @@ import {
   type TargetSnapshot
 } from '@shared/targetSync'
 import { createEnvironment, createId, createParam } from '@shared/factories'
+import type { DataChangeDomain, DataChangeEvent, DataChangeSource } from '@shared/dataSync'
 import type {
   AppPaths,
   AppSettings,
@@ -64,6 +65,12 @@ interface AppState {
   editLocks: Record<string, number>
   saveConflict: { id: string; snapshot: TargetSnapshot } | null
   syncNotice: string
+  /** 环境/全局变量面板是否存在未保存编辑；外部写入时据此决定是否立即覆盖。 */
+  dataEditing: Record<DataChangeDomain, boolean>
+  /** 有未保存编辑时收到外部写入，等待用户确认刷新。 */
+  pendingData: Record<DataChangeDomain, boolean>
+  /** 全局变量数据版本计数；组件据此在无本地编辑时重新拉取。 */
+  dataEpoch: { globals: number }
   records: Record<string, SendRecord | null>
   sendingId: string | null
   sendingRequestId: string | null
@@ -96,6 +103,10 @@ interface AppState {
   addEnvironment: (name?: string) => Promise<Environment>
   saveTarget: (id: string, confirmedRevision?: string) => Promise<void>
   syncTargets: (event?: TargetChangeEvent) => Promise<void>
+  syncDataChanges: (event: DataChangeEvent) => Promise<void>
+  setDataEditing: (domain: DataChangeDomain, editing: boolean) => void
+  clearPendingData: (domain: DataChangeDomain) => void
+  applyPendingData: (domain: DataChangeDomain) => Promise<void>
   loadLatest: (id: string) => Promise<void>
   saveCopy: (id: string) => Promise<void>
   lockEditing: (id: string, delta: number) => void
@@ -127,6 +138,8 @@ function unwrap<T>(result: Result<T>): T {
 let treeReadSequence = 0
 const ownSaves = new Set<string>()
 const targetReads = new Map<string, number>()
+/** 正在应用延迟外部刷新的领域，避免幂等调用重复拉取。 */
+const pendingApplies = new Set<DataChangeDomain>()
 
 export function hasLocalEdits(id: string): boolean {
   const state = useApp.getState()
@@ -244,6 +257,38 @@ export function connectTargetSync(): () => void {
   return () => { off(); window.removeEventListener('focus', onFocus) }
 }
 
+/** 合并窗口内的来源优先级；保留更高优先级的来源，避免 runtime 吞掉外部写入。 */
+const dataSourceRank: Record<DataChangeSource, number> = { ui: 0, runtime: 1, system: 2, agent: 3, mcp: 4 }
+
+/** 环境与全局变量的变更订阅；短时间内合并同一项目的多个领域事件。 */
+export function connectDataSync(): () => void {
+  const queued = new Map<string, DataChangeEvent>()
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const flush = (): void => {
+    timer = null
+    const events = [...queued.values()]
+    queued.clear()
+    const state = useApp.getState()
+    for (const event of events) void state.syncDataChanges(event).catch(() => undefined)
+  }
+  const onChange = (event: DataChangeEvent): void => {
+    const existing = queued.get(event.projectId)
+    const source = existing && dataSourceRank[existing.source] > dataSourceRank[event.source]
+      ? existing.source
+      : event.source
+    queued.set(event.projectId, {
+      projectId: event.projectId,
+      source,
+      operationId: event.operationId,
+      domains: existing ? [...new Set([...existing.domains, ...event.domains])] : event.domains
+    })
+    if (timer) clearTimeout(timer)
+    timer = setTimeout(flush, 60)
+  }
+  const off = window.api.data.onChanged((event) => onChange(event as DataChangeEvent))
+  return () => { off(); if (timer) clearTimeout(timer); queued.clear() }
+}
+
 export function exampleFromRecord(record: SendRecord): ResponseExample {
   const response = record.response
   const headers = Object.entries(response?.headers ?? {}).map(([key, value]) =>
@@ -303,6 +348,9 @@ export const useApp = create<AppState>((set, get) => ({
   editLocks: {},
   saveConflict: null,
   syncNotice: '',
+  dataEditing: { environment: false, globals: false },
+  pendingData: { environment: false, globals: false },
+  dataEpoch: { globals: 0 },
   records: {},
   sendingId: null,
   sendingRequestId: null,
@@ -635,6 +683,70 @@ export const useApp = create<AppState>((set, get) => ({
     ])
   },
 
+  syncDataChanges: async (event) => {
+    const projectId = get().project?.project_id
+    if (!projectId || event.projectId !== projectId) return
+    // 界面自身保存已经就地刷新；运行时写入静默处理，不打断编辑。
+    if (event.source === 'ui') return
+    const external = event.source !== 'runtime'
+    const editing = get().dataEditing
+    const pending = { ...get().pendingData }
+    const epoch = { ...get().dataEpoch }
+    const domains = new Set(event.domains)
+    let reloadEnv = false
+    if (domains.has('environment')) {
+      if (editing.environment) {
+        if (external) pending.environment = true
+      } else {
+        // 自动刷新后横幅不再有意义，必须同步清除待处理标记。
+        pending.environment = false
+        reloadEnv = true
+      }
+    }
+    if (domains.has('globals')) {
+      if (editing.globals) {
+        if (external) pending.globals = true
+      } else {
+        pending.globals = false
+        epoch.globals += 1
+      }
+    }
+    set({ pendingData: pending, dataEpoch: epoch })
+    if (reloadEnv) await get().reloadEnvironments()
+  },
+
+  setDataEditing: (domain, editing) => {
+    if (get().dataEditing[domain] !== editing) {
+      set((current) => ({ dataEditing: { ...current.dataEditing, [domain]: editing } }))
+    }
+    // 编辑改回原值时，积压的外部写入必须真正拉取，而不只是隐藏横幅。
+    // apply 成功后 pending 清除，后续幂等调用不会再次触发，避免循环。
+    if (!editing && get().pendingData[domain] && !pendingApplies.has(domain)) {
+      pendingApplies.add(domain)
+      void get().applyPendingData(domain)
+        .catch(() => undefined)
+        .finally(() => pendingApplies.delete(domain))
+    }
+  },
+
+  clearPendingData: (domain) => {
+    if (!get().pendingData[domain]) return
+    set((state) => ({ pendingData: { ...state.pendingData, [domain]: false } }))
+  },
+
+  applyPendingData: async (domain) => {
+    if (domain === 'environment') {
+      // 先刷新成功再清除待处理；失败时保留横幅并把错误继续抛给调用方。
+      await get().reloadEnvironments()
+      set((state) => ({ pendingData: { ...state.pendingData, environment: false } }))
+      return
+    }
+    set((state) => ({
+      pendingData: { ...state.pendingData, globals: false },
+      dataEpoch: { ...state.dataEpoch, globals: state.dataEpoch.globals + 1 }
+    }))
+  },
+
   loadLatest: async (id) => { await refreshOpenTarget(id, { source: externalLabel(id), force: true }) },
 
   saveCopy: async (id) => {
@@ -825,7 +937,7 @@ export const useApp = create<AppState>((set, get) => ({
       const record = unwrap(await window.api.http.send(project.project_id, draft, currentEnvId, requestId))
       set((state) => state.project?.project_id === project.project_id && state.sendingRequestId === requestId
         ? { records: { ...state.records, [activeId]: record } } : {})
-      if (get().project?.project_id === project.project_id) void get().reloadEnvironments().catch(() => undefined)
+      // 运行时写入由 data:changed 事件负责同步，这里不能重新拉取环境，否则会覆盖正在编辑的表单。
       return record
     } finally {
       if (get().sendingRequestId === requestId) set({ sendingId: null, sendingRequestId: null })

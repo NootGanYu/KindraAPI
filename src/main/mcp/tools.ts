@@ -4,6 +4,7 @@ import { rulesFromSchema } from '@shared/fieldRules'
 import { DICT_FIELD_TYPES } from '@shared/types'
 import { defaultApiStatus } from '@shared/apiStatuses'
 import { withTargetChanges } from '../storage/changes'
+import { withDataChanges } from '../storage/dataChanges'
 import type {
   ApiCase,
   CaseAssertion,
@@ -2764,7 +2765,9 @@ export async function callTool(
       allow_execute: current.allow_execute && config.allow_execute,
       allowed_project_ids: current.allowed_project_ids.filter(id => config.allowed_project_ids.includes(id))
     }
-    const result = await withTargetChanges('mcp', undefined, () => tool.handler(args, effective))
+    const result = await withTargetChanges('mcp', undefined, () =>
+      withDataChanges('mcp', undefined, () => tool.handler(args, effective))
+    )
     return { ok: true, result }
   } catch (error) {
     return { ok: false, error: (error as Error).message }

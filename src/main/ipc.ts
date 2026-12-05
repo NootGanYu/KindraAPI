@@ -38,6 +38,7 @@ import type {
 import * as store from './storage/store'
 import { inspectProjectImport, importProjectFile } from './project/importer'
 import { withTargetChanges } from './storage/changes'
+import { withDataChanges } from './storage/dataChanges'
 import * as git from './git/git'
 import { resolveEffectiveRequest, sendRequest } from './request/executor'
 import { runApiCase, runApiCases } from './request/cases'
@@ -290,11 +291,15 @@ export function registerIpc(): void {
   )
 
   handle('env:list', (projectId: string) => store.listEnvironments(projectId))
-  handle('env:save', (projectId: string, env: Environment) => store.saveEnvironment(projectId, env))
-  handle('env:delete', (projectId: string, envId: string) => {
-    store.deleteEnvironment(projectId, envId)
-    return true
-  })
+  handle('env:save', (projectId: string, env: Environment) =>
+    withDataChanges('ui', undefined, () => store.saveEnvironment(projectId, env))
+  )
+  handle('env:delete', (projectId: string, envId: string) =>
+    withDataChanges('ui', undefined, () => {
+      store.deleteEnvironment(projectId, envId)
+      return true
+    })
+  )
 
   handle('attribute:list', (projectId: string) => store.listCustomAttributes(projectId))
   handle('attribute:save', (projectId: string, attribute: CustomAttribute) =>
@@ -305,7 +310,9 @@ export function registerIpc(): void {
   )
 
   handle('globals:get', (projectId: string) => store.getGlobalVars(projectId))
-  handle('globals:save', (projectId: string, vars: GlobalVars) => store.saveGlobalVars(projectId, vars))
+  handle('globals:save', (projectId: string, vars: GlobalVars) =>
+    withDataChanges('ui', undefined, () => store.saveGlobalVars(projectId, vars))
+  )
   handle('globalParams:get', (projectId: string) => store.getGlobalParams(projectId))
   handle('globalParams:save', (projectId: string, req: RequestModel) =>
     store.saveGlobalParams(projectId, req)

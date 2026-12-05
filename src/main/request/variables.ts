@@ -1,6 +1,7 @@
 import { stableJson } from '@shared/targetSync'
 import type { Environment, GlobalVars } from '@shared/types'
 import * as store from '../storage/store'
+import { withDataChanges } from '../storage/dataChanges'
 
 /** Mutable only inside an approved run. Persistence uses the original disk baseline, never blind replacement. */
 export interface ExecutionVariables {
@@ -35,8 +36,10 @@ export function persistExecutionVariables(projectId: string, state: ExecutionVar
   const envValues = env ? merge(state.baseline.environment, state.values.environment, state.environment!.env_var_list, env.env_var_list, true) : null
   const globalValues = merge(state.baseline.globals, state.values.globals, state.globals.vars, globals.vars, false)
   // Validate all scopes before any write; unrelated external changes remain intact.
-  if (env && envValues && stableJson(envValues) !== stableJson(env.env_var_list)) store.saveEnvironment(projectId, { ...env, env_var_list: envValues })
-  if (stableJson(globalValues) !== stableJson(globals.vars)) store.saveGlobalVars(projectId, { ...globals, vars: globalValues })
+  withDataChanges('runtime', undefined, () => {
+    if (env && envValues && stableJson(envValues) !== stableJson(env.env_var_list)) store.saveEnvironment(projectId, { ...env, env_var_list: envValues })
+    if (stableJson(globalValues) !== stableJson(globals.vars)) store.saveGlobalVars(projectId, { ...globals, vars: globalValues })
+  })
   state.environment = env && envValues ? { ...env, env_var_list: envValues } : null
   state.globals = { ...globals, vars: globalValues }; state.baseline = structuredClone(state.values)
 }
