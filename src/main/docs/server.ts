@@ -584,7 +584,7 @@ pre{margin:8px 0 0;padding:13px 15px;background:var(--code);border:1px solid var
 .annot tr:last-child td{border-bottom:0}
 .annot .annot-ln{width:52px;background:var(--code);color:#b6ab97;text-align:right;font-variant-numeric:tabular-nums;user-select:none;white-space:nowrap;padding:0 10px}
 .annot .annot-json{width:60%;background:var(--code);white-space:pre}
-.annot .annot-desc{border-left:1px solid var(--line);color:var(--muted);white-space:pre-wrap;word-break:break-word}
+.annot .annot-desc{border-left:1px solid var(--line);color:var(--muted);white-space:pre-wrap;word-break:break-word;user-select:none}
 details.raw-request{margin-top:12px;border-top:1px dashed var(--line);padding-top:10px}
 details.raw-request summary{cursor:pointer;color:var(--gold);font-size:12.5px}
 .empty{padding:40px;text-align:center;color:var(--muted);background:#fff;border:1px dashed var(--line);border-radius:10px}
