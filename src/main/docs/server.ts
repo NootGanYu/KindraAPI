@@ -584,7 +584,7 @@ pre{margin:8px 0 0;padding:13px 15px;background:var(--code);border:1px solid var
 .annot tr:last-child td{border-bottom:0}
 .annot .annot-ln{width:52px;background:var(--code);color:#b6ab97;text-align:right;font-variant-numeric:tabular-nums;user-select:none;white-space:nowrap;padding:0 10px}
 .annot .annot-json{width:60%;background:var(--code);white-space:pre}
-.annot .annot-desc{border-left:1px solid var(--line);color:var(--muted);white-space:pre-wrap;word-break:break-word}
+.annot .annot-desc{border-left:1px solid var(--line);color:var(--muted);white-space:pre-wrap;word-break:break-word;user-select:none}
 details.raw-request{margin-top:12px;border-top:1px dashed var(--line);padding-top:10px}
 details.raw-request summary{cursor:pointer;color:var(--gold);font-size:12.5px}
 .empty{padding:40px;text-align:center;color:var(--muted);background:#fff;border:1px dashed var(--line);border-radius:10px}
@@ -924,12 +924,25 @@ function renderBody(
   const fieldTable = renderFieldDocsTable(fieldRows)
   const warningBlock = renderWarning(warnings, raw ?? '')
   if (!raw && !fieldTable) return `${warningBlock}${actions}`
-  const prettyBody = raw
-    ? editablePrefix
-      ? `<h4>请求体</h4><pre class="body-view">${escapeHtml(pretty(raw))}</pre><textarea class="body-edit" name="${PARAM_PREFIX.bodyRaw}" spellcheck="false">${escapeHtml(pretty(raw))}</textarea>`
-      : `<h4>请求体</h4><pre>${escapeHtml(pretty(raw))}</pre>`
-    : ''
-  return `${warningBlock}${prettyBody}${actions}${fieldTable}`
+  let bodyBlock = ''
+  if (raw) {
+    if (mode === 'json' && !editablePrefix && (body.field_docs?.length ?? 0) > 0) {
+      // 请求体注解视图：与响应示例同一套补全与逐行说明；补全仅用于展示。
+      // 无字段文档时没有可对照的说明，退回普通代码块，避免空说明列与失真的补全提示。
+      const filledDisplay = fillResponseExample(raw, body.field_docs)
+      bodyBlock = filledDisplay.ok
+        ? `<h4>请求体</h4><div class="example-note">已按字段文档补全，仅用于展示，实际发送以真实请求体为准</div>${renderAnnotatedJson(
+            filledDisplay.value,
+            body.field_docs
+          )}`
+        : `<h4>请求体</h4><pre>${escapeHtml(pretty(raw))}</pre>`
+    } else if (editablePrefix) {
+      bodyBlock = `<h4>请求体</h4><pre class="body-view">${escapeHtml(pretty(raw))}</pre><textarea class="body-edit" name="${PARAM_PREFIX.bodyRaw}" spellcheck="false">${escapeHtml(pretty(raw))}</textarea>`
+    } else {
+      bodyBlock = `<h4>请求体</h4><pre>${escapeHtml(pretty(raw))}</pre>`
+    }
+  }
+  return `${warningBlock}${bodyBlock}${actions}${fieldTable}`
 }
 
 function renderScripts(target: Target, settings: DocSettings): string {
