@@ -15,6 +15,7 @@ import type {
   DocServiceStatus,
   DocSettings,
   DocShare,
+  FieldDoc,
   Param,
   Project,
   ResponseExample,
@@ -24,7 +25,8 @@ import type {
 import * as store from '../storage/store'
 import { sendRequest } from '../request/executor'
 import { descriptionToHtml, htmlToText } from '@shared/richText'
-import { buildFieldRows, buildFieldSchema, typeLabel, type JsonFieldRow } from '@shared/jsonFields'
+import { buildFieldRows, buildFieldSchema, joinPointer, typeLabel, type JsonFieldRow } from '@shared/jsonFields'
+import { fillResponseExample } from '@shared/responseExample'
 import { createZip } from './zip'
 import { DEBUG_SCRIPT } from './debug-client'
 import { SHARE_SCRIPT } from './share-client'
@@ -566,6 +568,13 @@ pre{margin:8px 0 0;padding:13px 15px;background:var(--code);border:1px solid var
 .example-head .ctype{color:var(--muted);font-size:11.5px}
 .example .example-body{padding:12px 14px}
 .example pre{margin:0;border:none;background:transparent;padding:0}
+.annot-scroll{overflow-x:auto;margin-top:8px}
+.annot{width:100%;min-width:700px;border-collapse:collapse;table-layout:auto;font:12.5px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:#fff}
+.annot td{border:0;border-bottom:1px solid #efe9dc;padding:0 12px;vertical-align:top;white-space:pre;word-break:normal}
+.annot tr:last-child td{border-bottom:0}
+.annot .annot-ln{width:52px;background:var(--code);color:#b6ab97;text-align:right;font-variant-numeric:tabular-nums;user-select:none;white-space:nowrap;padding:0 10px}
+.annot .annot-json{width:60%;background:var(--code);white-space:pre}
+.annot .annot-desc{border-left:1px solid var(--line);color:var(--muted);white-space:pre-wrap;word-break:break-word}
 details.raw-request{margin-top:12px;border-top:1px dashed var(--line);padding-top:10px}
 details.raw-request summary{cursor:pointer;color:var(--gold);font-size:12.5px}
 .empty{padding:40px;text-align:center;color:var(--muted);background:#fff;border:1px dashed var(--line);border-radius:10px}
@@ -739,6 +748,75 @@ function renderWarning(warnings: ExampleWarning[], raw: string): string {
   )}</div>`
 }
 
+interface AnnotatedJsonLine {
+  indent: number
+  text: string
+  /** 字段路径（数组元素用 `*`）；null 表示闭合行，不显示说明。 */
+  path: string[] | null
+}
+
+/** 标量或空容器的单行表示；非空容器返回 null 交给多行渲染。 */
+function inlineJson(value: unknown): string | null {
+  if (Array.isArray(value)) return value.length === 0 ? '[]' : null
+  if (value !== null && typeof value === 'object') {
+    return Object.keys(value as Record<string, unknown>).length === 0 ? '{}' : null
+  }
+  return JSON.stringify(value)
+}
+
+/** 与 JSON.stringify(value, null, 2) 等价的逐行输出，同时保留每行对应的字段路径。 */
+function buildAnnotatedJsonLines(value: unknown): AnnotatedJsonLine[] {
+  const lines: AnnotatedJsonLine[] = []
+  const emit = (value: unknown, indent: number, path: string[], prefix: string, comma: boolean): void => {
+    const inline = inlineJson(value)
+    if (inline !== null) {
+      lines.push({ indent, text: prefix + inline + (comma ? ',' : ''), path })
+      return
+    }
+    if (Array.isArray(value)) {
+      lines.push({ indent, text: prefix + '[', path })
+      value.forEach((item, index) =>
+        emit(item, indent + 1, [...path, '*'], '', index < value.length - 1)
+      )
+      lines.push({ indent, text: ']' + (comma ? ',' : ''), path: null })
+      return
+    }
+    const entries = Object.entries(value as Record<string, unknown>)
+    lines.push({ indent, text: prefix + '{', path })
+    entries.forEach(([key, item], index) =>
+      emit(item, indent + 1, [...path, key], JSON.stringify(key) + ': ', index < entries.length - 1)
+    )
+    lines.push({ indent, text: '}' + (comma ? ',' : ''), path: null })
+  }
+  emit(value, 0, [], '', false)
+  return lines
+}
+
+function descriptionByPath(docs: FieldDoc[] | undefined): Map<string, string> {
+  const map = new Map<string, string>()
+  for (const doc of docs ?? []) {
+    if (!doc || typeof doc.pointer !== 'string' || !doc.description) continue
+    map.set(doc.pointer, doc.description)
+  }
+  return map
+}
+
+/**
+ * 响应示例注解视图：左栏带行号的 JSON，右栏逐行对齐字段 description 原文。
+ * 属性/容器/元素行取对应路径说明，闭合行留空；始终左右两栏，窄屏由外层横向滚动。
+ */
+function renderAnnotatedJson(value: unknown, docs: FieldDoc[] | undefined): string {
+  const descriptions = descriptionByPath(docs)
+  const rows = buildAnnotatedJsonLines(value)
+    .map((line, index) => {
+      const desc = line.path ? descriptions.get(joinPointer(line.path)) ?? '' : ''
+      const code = '  '.repeat(line.indent) + line.text
+      return `<tr><td class="annot-ln">${index + 1}</td><td class="annot-json">${escapeHtml(code)}</td><td class="annot-desc">${escapeHtml(desc)}</td></tr>`
+    })
+    .join('')
+  return `<div class="annot-scroll"><table class="annot"><tbody>${rows}</tbody></table></div>`
+}
+
 function renderResponseExample(
   example: ResponseExample,
   settings: DocSettings,
@@ -749,6 +827,14 @@ function renderResponseExample(
   const name = example.expect?.name || ''
   const contentType = example.expect?.content_type || ''
   const raw = example.raw ?? ''
+  // 响应示例按字段文档补全仅用于展示；下方字段表仍使用真实 raw。
+  const filledDisplay = fillResponseExample(raw, example.field_docs)
+  // 合法 JSON 用左右注解视图；非 JSON 或解析失败降级为普通代码块。
+  const exampleBody = raw
+    ? filledDisplay.ok
+      ? renderAnnotatedJson(filledDisplay.value, example.field_docs)
+      : `<pre>${escapeHtml(pretty(raw))}</pre>`
+    : '<span class="muted">暂未提供响应体示例</span>'
   const headerParams = activeParams(example.headers ?? example.raw_parameter ?? [])
   const cookies = activeParams(example.cookies ?? [])
   const request = example.request
@@ -791,7 +877,7 @@ ${contentType ? `<span class="ctype mono">${escapeHtml(contentType)}</span>` : '
 </div>
 <div class="example-body">
 ${renderWarning(warnings, raw)}
-${raw ? `<pre>${escapeHtml(pretty(raw))}</pre>` : '<span class="muted">暂未提供响应体示例</span>'}
+${exampleBody}
 ${renderFieldDocsTable(buildFieldRows(raw, example.field_docs ?? []).exportedRows, '响应字段说明')}${headerBlock}${cookieBlock}${requestBlock}
 </div>
 </div>`

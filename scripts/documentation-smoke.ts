@@ -12,6 +12,7 @@ import { createCustomAttribute, createDocSettings, createTarget } from '../src/s
 import { startMcpServer, stopMcpServer } from '../src/main/mcp/server'
 import { getDocServiceStatus, startDocServer, stopDocServer } from '../src/main/docs/server'
 import { pickLanAddress } from '../src/shared/lanAddress'
+import { fillResponseExample } from '../src/shared/responseExample'
 
 async function freePort(): Promise<number> {
   const probe = net.createServer()
@@ -21,7 +22,104 @@ async function freePort(): Promise<number> {
   return port
 }
 
+function decodeHtmlText(text: string): string {
+  return text
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+}
+
+/** 页面中所有「左 JSON / 右说明」注解表。 */
+function annotatedBlocks(page: string): string[] {
+  return [...page.matchAll(/<table class="annot">[\s\S]*?<\/table>/g)].map(match => match[0])
+}
+
+interface AnnotatedRow {
+  line: string
+  code: string
+  desc: string
+}
+
+/** 取出包含指定片段的注解表，按行还原「行号 / 代码 / 说明」。 */
+function annotatedRows(page: string, marker: string): AnnotatedRow[] {
+  const block = annotatedBlocks(page).find(table => decodeHtmlText(table).includes(marker))
+  assert(block, `annotated response block containing ${marker}`)
+  return [
+    ...block!.matchAll(
+      /<tr><td class="annot-ln">([\s\S]*?)<\/td><td class="annot-json">([\s\S]*?)<\/td><td class="annot-desc">([\s\S]*?)<\/td><\/tr>/g
+    )
+  ].map(match => ({
+    line: match[1],
+    code: decodeHtmlText(match[2]),
+    desc: decodeHtmlText(match[3])
+  }))
+}
+
+/** 从注解视图（优先）或普通 <pre> 中取出包含指定片段的响应 JSON。 */
+function displayedJson(page: string, marker: string): any {
+  const block = annotatedBlocks(page).find(table => decodeHtmlText(table).includes(marker))
+  if (block) {
+    const lines = [...block.matchAll(/<td class="annot-json">([\s\S]*?)<\/td>/g)].map(match =>
+      decodeHtmlText(match[1])
+    )
+    return JSON.parse(lines.join('\n'))
+  }
+  const blocks = [...page.matchAll(/<pre>([\s\S]*?)<\/pre>/g)].map(match => decodeHtmlText(match[1]))
+  const pre = blocks.find(text => text.includes(marker))
+  assert(pre, `response example pre containing ${marker}`)
+  return JSON.parse(pre!)
+}
+
+/** 响应示例补全的纯函数回归：容器级 example/default 只作值来源，仍按文档补齐子字段；保留字段名不污染原型。 */
+function testResponseExampleFilling(): void {
+  const containerExample = fillResponseExample('{}', [
+    { pointer: '/data', type: 'object', required: true, nullable: false, enum: null, description: '数据对象', example: { a: 1 } },
+    { pointer: '/data/a', type: 'integer', required: true, nullable: false, enum: null, description: '甲' },
+    { pointer: '/data/b', type: 'string', required: false, nullable: false, enum: null, description: '乙' }
+  ])
+  assert.deepEqual(
+    containerExample.value,
+    { data: { a: 1, b: '' } },
+    'object example seeds documented values and still fills missing documented child fields'
+  )
+
+  const containerDefault = fillResponseExample('{}', [
+    { pointer: '/meta', type: 'object', required: true, nullable: false, enum: null, description: '元数据', default: { total: 3 } },
+    { pointer: '/meta/total', type: 'integer', required: true, nullable: false, enum: null, description: '总数' },
+    { pointer: '/meta/note', type: 'string', required: false, nullable: false, enum: null, description: '备注', default: 'n/a' }
+  ])
+  assert.deepEqual(
+    containerDefault.value,
+    { meta: { total: 3, note: 'n/a' } },
+    'object default seeds documented values and still fills missing documented child fields'
+  )
+
+  const elementExample = fillResponseExample('{}', [
+    { pointer: '/rows', type: 'array', required: true, nullable: false, enum: null, description: '行' },
+    { pointer: '/rows/*', type: 'object', required: true, nullable: false, enum: null, description: '行元素', example: { id: 1 } },
+    { pointer: '/rows/*/id', type: 'integer', required: true, nullable: false, enum: null, description: '编号' },
+    { pointer: '/rows/*/name', type: 'string', required: false, nullable: false, enum: null, description: '名称' }
+  ])
+  assert.deepEqual(
+    elementExample.value,
+    { rows: [{ id: 1, name: '' }] },
+    'array element example seeds documented values and still fills missing documented child fields'
+  )
+
+  const proto = fillResponseExample('{}', [
+    { pointer: '/__proto__', type: 'string', required: false, nullable: false, enum: null, description: '保留字字段' }
+  ])
+  const protoValue = proto.value as Record<string, unknown>
+  assert.equal(Object.getPrototypeOf(protoValue), Object.prototype, '__proto__ field must not replace the instance prototype')
+  assert.equal(Object.prototype.hasOwnProperty.call(protoValue, '__proto__'), true, '__proto__ field must be an own property')
+  assert.equal((protoValue as { __proto__?: unknown }).__proto__, '', '__proto__ field keeps its filled value')
+  assert.ok(JSON.stringify(protoValue).includes('"__proto__"'), '__proto__ field survives JSON serialization')
+}
+
 async function main(): Promise<void> {
+  testResponseExampleFilling()
   assert.equal(
     pickLanAddress([
       { name: 'OpenVPN Wintun', address: '10.8.0.6', family: 'IPv4' },
@@ -253,6 +351,150 @@ async function main(): Promise<void> {
     assert(operation.parameters.some((p: any) => p.name === 'id'))
     assert(operation.parameters.some((p: any) => p.name === 'disabled' && p.required === false))
     assert(!operation.requestBody)
+
+    // 响应示例补全：raw 优先、非必填补齐、空数组出元素、未登记字段保留；仅展示、不写回 raw。
+    const filledDefinition = {
+      source_key: 'smoke.filled.example',
+      name: '响应补全验证',
+      method: 'GET',
+      url: 'http://localhost/filled/example',
+      description: '验证分享响应示例按字段文档补全',
+      body: { mode: 'none' },
+      success_response: {
+        raw: { success: true, data: { items: [], kept: 'raw-value', extra: 42 } },
+        field_docs: [
+          { path: 'success', type: 'boolean', required: true, nullable: false, enum: null, description: '成功标识' },
+          { path: 'data', type: 'object', required: true, nullable: false, enum: null, description: '数据对象' },
+          { path: 'data.items', type: 'array', required: true, nullable: false, enum: null, description: '条目列表' },
+          { path: 'data.items[]', type: 'object', required: true, nullable: false, enum: null, description: '条目' },
+          { path: 'data.items[].id', type: 'integer', required: true, nullable: false, enum: null, description: '条目标识' },
+          { path: 'data.items[].label', type: 'string', required: false, nullable: true, enum: null, description: '条目名称', example: '示例标签' },
+          { path: 'data.items[].kind', type: 'string', required: false, nullable: true, enum: ['alpha', 'beta'], enum_descriptions: ['甲', '乙'], description: '条目种类' },
+          { path: 'data.items[].count', type: 'integer', required: false, nullable: true, enum: null, description: '条目数量', default: 7 },
+          { path: 'data.items[].active', type: 'boolean', required: false, nullable: true, enum: null, description: '是否启用' },
+          { path: 'data.kept', type: 'string', required: false, nullable: false, enum: null, description: '已有值' },
+          { path: 'data.extra', type: 'integer', required: false, nullable: false, enum: null, description: '稍后移除文档的字段' },
+          { path: 'data.note', type: 'string', required: false, nullable: true, enum: null, description: '补入的说明字段' },
+          { path: 'page', type: 'integer', required: true, nullable: false, enum: null, description: '页码' }
+        ]
+      }
+    }
+    const filled = await call('upsert_api', filledDefinition)
+    const filledId = filled.target_id
+    // 构造真实历史数据：raw 中存在、字段文档未登记的字段必须原样保留。
+    const documented = store.getTarget(project.project_id, filledId)!
+    documented.response!.example![0].field_docs = documented.response!.example![0].field_docs!.filter(
+      doc => doc.pointer !== '/data/extra'
+    )
+    store.saveTarget(project.project_id, documented)
+    const filledPage = await (await fetch(`${base}/a/${filledId}`)).text()
+    const filledShown = displayedJson(filledPage, '"extra": 42')
+    assert.equal(filledShown.success, true, 'raw value is kept')
+    assert.equal(filledShown.data.kept, 'raw-value', 'raw registered value wins')
+    assert.equal(filledShown.data.extra, 42, 'raw field without documentation is kept')
+    assert.equal(filledShown.page, 0, 'missing field is filled with its type placeholder')
+    assert.equal(filledShown.data.note, '', 'nullable non-required string is not filled with null')
+    assert.equal(filledShown.data.items.length, 1, 'empty array becomes one element')
+    const filledItem = filledShown.data.items[0]
+    assert.equal(filledItem.id, 0, 'integer element placeholder')
+    assert.equal(filledItem.label, '示例标签', 'example beats default and enum')
+    assert.equal(filledItem.kind, 'alpha', 'enum[0] is used when example/default are absent')
+    assert.equal(filledItem.count, 7, 'default is used before type placeholder')
+    assert.equal(filledItem.active, false, 'boolean placeholder is not null')
+    const filledStored = store.getTarget(project.project_id, filledId)!
+    assert.deepEqual(
+      JSON.parse(filledStored.response!.example![0].raw!),
+      { success: true, data: { items: [], kept: 'raw-value', extra: 42 } },
+      'fill must not write back the persisted raw'
+    )
+    const filledTarget = store.getTarget(project.project_id, filledId)!
+    filledTarget.response!.example!.push({
+      example_id: 'existing-item',
+      expect: { code: 200 },
+      raw: JSON.stringify({ data: { items: [{ id: 9 }], kept: 'second' } }),
+      field_docs: structuredClone(filledStored.response!.example![0].field_docs!)
+    })
+    store.saveTarget(project.project_id, filledTarget)
+    const existingPage = await (await fetch(`${base}/a/${filledId}`)).text()
+    const existingShown = displayedJson(existingPage, '"id": 9')
+    assert.equal(existingShown.data.items.length, 1, 'existing array elements are kept')
+    assert.equal(existingShown.data.items[0].id, 9, 'existing element value wins')
+    assert.equal(existingShown.data.items[0].label, '示例标签', 'existing element missing fields are filled')
+    assert.equal(existingShown.data.kept, 'second', 'second example keeps its own raw value')
+    const filledHtmlExport = await (await fetch(`${base}/a/${filledId}/download?format=html`)).text()
+    assert.deepEqual(
+      displayedJson(filledHtmlExport, '"extra": 42'),
+      filledShown,
+      'HTML export uses the same filled response example'
+    )
+
+    // 注解视图：左带行号 JSON、右逐行 description；容器行取路径说明、闭合行留空；下方保留完整 8 列表。
+    assert(filledPage.includes('class="annot-scroll"'), 'response example uses annotated left/right view')
+    assert.equal(annotatedBlocks(filledPage).length, 1, 'single response example renders one annotated block')
+    assert.equal(annotatedBlocks(existingPage).length, 2, 'each response example renders its own annotated block')
+    const annotated = annotatedRows(filledPage, '"extra": 42')
+    const rowFor = (needle: string): AnnotatedRow => {
+      const row = annotated.find(candidate => candidate.code.trim().includes(needle))
+      assert(row, `annotated row containing ${needle}`)
+      return row!
+    }
+    assert.equal(rowFor('"success": true').desc, '成功标识', 'right column shows the field description')
+    assert.equal(rowFor('"data": {').desc, '数据对象', 'container opening line carries its path description')
+    assert.equal(rowFor('"items": [').desc, '条目列表', 'array opening line carries its path description')
+    assert.equal(rowFor('"label": "示例标签"').desc, '条目名称', 'right column shows only the description text')
+    assert.equal(rowFor('"page": 0').desc, '页码', 'filled placeholder field is annotated')
+    assert(
+      annotated.some(row => row.code.trim() === '{' && row.desc === '条目'),
+      'array element opening line carries the element description'
+    )
+    const closingRows = annotated.filter(row => ['}', '},', ']', '],'].includes(row.code.trim()))
+    assert(closingRows.length > 0, 'annotated view has closing lines')
+    assert(closingRows.every(row => row.desc === ''), 'closing lines have empty description')
+    assert.equal(annotated[0].line, '1', 'left column numbering starts at 1')
+    assert.deepEqual(
+      annotated.map(row => row.line),
+      annotated.map((_row, index) => String(index + 1)),
+      'left column line numbers are sequential'
+    )
+    for (const heading of ['字段', '类型', '必填/必有', '可为 null', '说明', '枚举及含义', '默认值', '示例值']) {
+      assert(filledPage.includes(`<th>${heading}</th>`), `complete field table keeps column ${heading}`)
+    }
+    assert(filledPage.includes('.annot-scroll{overflow-x:auto'), 'annotated view scrolls horizontally on narrow screens')
+    assert(filledPage.includes('min-width:700px'), 'annotated view keeps two columns without stacking')
+    assert(
+      !/\.annot\{[^}]*table-layout:fixed/.test(filledPage),
+      'annotated table must not use fixed layout, which lets long lines cover the description column'
+    )
+    assert(
+      /\.annot\{[^}]*table-layout:auto/.test(filledPage),
+      'annotated table grows with content so the outer scroll container can scroll horizontally'
+    )
+    assert.equal(annotatedBlocks(filledHtmlExport).length, 2, 'HTML export renders the same annotated blocks')
+
+    // 非 JSON 响应体降级为普通代码块，不注解、不报错、不空白。
+    const nonJson = await call('upsert_api', {
+      source_key: 'smoke.nonjson.example',
+      name: '非 JSON 响应',
+      method: 'GET',
+      url: 'http://localhost/nonjson/example',
+      description: '非 JSON 响应体降级为代码块',
+      body: { mode: 'none' },
+      success_response: {
+        raw: { ok: true },
+        field_docs: [
+          { path: 'ok', type: 'boolean', required: true, nullable: false, enum: null, description: '状态' }
+        ]
+      }
+    })
+    const nonJsonTarget = store.getTarget(project.project_id, nonJson.target_id)!
+    nonJsonTarget.response!.example![0].raw = 'plain text response'
+    store.saveTarget(project.project_id, nonJsonTarget)
+    const nonJsonPage = await (await fetch(`${base}/a/${nonJson.target_id}`)).text()
+    assert(nonJsonPage.includes('<pre>plain text response</pre>'), 'non-JSON response degrades to a code block')
+    assert(!nonJsonPage.includes('class="annot"'), 'non-JSON response is not annotated')
+
+    const filledMarkdown = await (await fetch(`${base}/a/${filledId}/download?format=md`)).text()
+    assert(filledMarkdown.includes('"items": []'), 'Markdown keeps the real raw example')
 
     const setVersion = (openapi_version: '3.1' | '3.0' | '2.0'): void => {
       store.updateDocShare(project.project_id, share.share_id, {
