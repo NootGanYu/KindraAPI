@@ -473,6 +473,135 @@ async function main(): Promise<void> {
     )
     assert.equal(annotatedBlocks(filledHtmlExport).length, 2, 'HTML export renders the same annotated blocks')
 
+    // 请求体注解视图：与响应示例同一套补全与逐行说明，仅展示不回写；可编辑态仍为文本框。
+    const requestBodyApi = await call('upsert_api', {
+      source_key: 'smoke.request.body.annotated',
+      name: '请求体注解验证',
+      method: 'POST',
+      url: 'http://localhost/request/annotated',
+      description: '验证请求体按字段文档补全并注解',
+      body: {
+        mode: 'json',
+        raw: JSON.stringify({ name: '真实请求', nested: { kept: true } }),
+        field_docs: [
+          { path: 'name', type: 'string', required: true, nullable: false, enum: null, description: '请求名称' },
+          { path: 'nested', type: 'object', required: true, nullable: false, enum: null, description: '嵌套对象' },
+          { path: 'nested.kept', type: 'boolean', required: true, nullable: false, enum: null, description: '已有字段' },
+          { path: 'nested.filled', type: 'integer', required: false, nullable: false, enum: null, description: '补入的整数字段', default: 3 },
+          { path: 'requestOnly', type: 'string', required: false, nullable: true, enum: null, description: '仅请求体字段', example: 'req-only' }
+        ]
+      },
+      success_response: {
+        raw: { ok: true },
+        field_docs: [{ path: 'ok', type: 'boolean', required: true, nullable: false, enum: null, description: '状态' }]
+      }
+    })
+    const requestBodyId = requestBodyApi.target_id
+    const requestPage = await (await fetch(`${base}/a/${requestBodyId}`)).text()
+    assert(
+      requestPage.includes('已按字段文档补全，仅用于展示，实际发送以真实请求体为准'),
+      'request body shows the filled-only hint'
+    )
+    assert(requestPage.includes('请求体字段说明'), 'request body keeps the field documentation table')
+    assert.equal(annotatedBlocks(requestPage).length, 2, 'request and response each render an annotated block')
+    const requestRows = annotatedRows(requestPage, '"requestOnly"')
+    const requestRow = (needle: string): AnnotatedRow => {
+      const row = requestRows.find(candidate => candidate.code.trim().includes(needle))
+      assert(row, `request annotated row containing ${needle}`)
+      return row!
+    }
+    assert.equal(requestRow('"name": "真实请求"').desc, '请求名称', 'request row shows its field description')
+    assert.equal(requestRow('"kept": true').desc, '已有字段', 'request raw value is kept')
+    assert.equal(requestRow('"filled": 3').desc, '补入的整数字段', 'request missing field is filled from default')
+    assert.equal(
+      requestRow('"requestOnly": "req-only"').desc,
+      '仅请求体字段',
+      'request missing field is filled from example'
+    )
+    assert.deepEqual(
+      JSON.parse(store.getTarget(project.project_id, requestBodyId)!.request!.body!.raw!),
+      { name: '真实请求', nested: { kept: true } },
+      'request body fill must not write back the persisted raw'
+    )
+    const requestHtmlExport = await (await fetch(`${base}/a/${requestBodyId}/download?format=html`)).text()
+    assert.equal(annotatedBlocks(requestHtmlExport).length, 2, 'HTML export renders request and response annotated blocks')
+
+    // 在线调试可编辑态：请求体保留文本框，不做注解。
+    store.updateDocShare(project.project_id, share.share_id, {
+      name: share.name,
+      scope: share.scope,
+      target_ids: share.target_ids,
+      settings: createDocSettings({ ...share.settings, allow_debug: true })
+    })
+    const debugRequestPage = await (await fetch(`${base}/a/${requestBodyId}`)).text()
+    assert(debugRequestPage.includes('class="body-edit"'), 'editable request body keeps its textarea')
+    assert(
+      !annotatedBlocks(debugRequestPage).some(block => decodeHtmlText(block).includes('"requestOnly"')),
+      'editable request body is not annotated'
+    )
+    store.updateDocShare(project.project_id, share.share_id, {
+      name: share.name,
+      scope: share.scope,
+      target_ids: share.target_ids,
+      settings: createDocSettings({ ...share.settings, allow_debug: false })
+    })
+
+    // 非 JSON 请求体保持原样：普通代码块，不注解。
+    const rawBodyApi = await call('upsert_api', {
+      source_key: 'smoke.request.body.raw',
+      name: '非 JSON 请求体',
+      method: 'POST',
+      url: 'http://localhost/request/raw',
+      description: '非 JSON 请求体保持代码块',
+      body: { mode: 'raw', raw: 'plain request body' },
+      success_response: {
+        raw: { ok: true },
+        field_docs: [{ path: 'ok', type: 'boolean', required: true, nullable: false, enum: null, description: '状态' }]
+      }
+    })
+    const rawBodyPage = await (await fetch(`${base}/a/${rawBodyApi.target_id}`)).text()
+    assert(rawBodyPage.includes('<pre>plain request body</pre>'), 'non-JSON request body stays a code block')
+    assert(
+      !annotatedBlocks(rawBodyPage).some(block => decodeHtmlText(block).includes('plain request body')),
+      'non-JSON request body is not annotated'
+    )
+
+    // JSON 请求体缺少字段文档时退回普通代码块，不显示补全提示、不做注解。
+    const noDocsApi = await call('upsert_api', {
+      source_key: 'smoke.request.body.no-docs',
+      name: '无字段文档请求体',
+      method: 'POST',
+      url: 'http://localhost/request/no-docs',
+      description: 'JSON 请求体缺少字段文档',
+      body: {
+        mode: 'json',
+        raw: JSON.stringify({ legacyNoDocs: 'raw' }),
+        field_docs: [
+          { path: 'legacyNoDocs', type: 'string', required: true, nullable: false, enum: null, description: '临时说明' }
+        ]
+      },
+      success_response: {
+        raw: { ok: true },
+        field_docs: [{ path: 'ok', type: 'boolean', required: true, nullable: false, enum: null, description: '状态' }]
+      }
+    })
+    const noDocsTarget = store.getTarget(project.project_id, noDocsApi.target_id)!
+    noDocsTarget.request!.body!.field_docs = []
+    store.saveTarget(project.project_id, noDocsTarget)
+    const noDocsPage = await (await fetch(`${base}/a/${noDocsApi.target_id}`)).text()
+    assert(
+      !noDocsPage.includes('已按字段文档补全，仅用于展示，实际发送以真实请求体为准'),
+      'no field docs must not show the fill hint'
+    )
+    assert(
+      !annotatedBlocks(noDocsPage).some(block => decodeHtmlText(block).includes('legacyNoDocs')),
+      'no field docs must not annotate the request body'
+    )
+    assert(
+      noDocsPage.includes('&quot;legacyNoDocs&quot;: &quot;raw&quot;'),
+      'no field docs falls back to the raw code block'
+    )
+
     // 非 JSON 响应体降级为普通代码块，不注解、不报错、不空白。
     const nonJson = await call('upsert_api', {
       source_key: 'smoke.nonjson.example',

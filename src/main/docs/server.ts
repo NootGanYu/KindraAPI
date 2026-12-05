@@ -924,12 +924,25 @@ function renderBody(
   const fieldTable = renderFieldDocsTable(fieldRows)
   const warningBlock = renderWarning(warnings, raw ?? '')
   if (!raw && !fieldTable) return `${warningBlock}${actions}`
-  const prettyBody = raw
-    ? editablePrefix
-      ? `<h4>请求体</h4><pre class="body-view">${escapeHtml(pretty(raw))}</pre><textarea class="body-edit" name="${PARAM_PREFIX.bodyRaw}" spellcheck="false">${escapeHtml(pretty(raw))}</textarea>`
-      : `<h4>请求体</h4><pre>${escapeHtml(pretty(raw))}</pre>`
-    : ''
-  return `${warningBlock}${prettyBody}${actions}${fieldTable}`
+  let bodyBlock = ''
+  if (raw) {
+    if (mode === 'json' && !editablePrefix && (body.field_docs?.length ?? 0) > 0) {
+      // 请求体注解视图：与响应示例同一套补全与逐行说明；补全仅用于展示。
+      // 无字段文档时没有可对照的说明，退回普通代码块，避免空说明列与失真的补全提示。
+      const filledDisplay = fillResponseExample(raw, body.field_docs)
+      bodyBlock = filledDisplay.ok
+        ? `<h4>请求体</h4><div class="example-note">已按字段文档补全，仅用于展示，实际发送以真实请求体为准</div>${renderAnnotatedJson(
+            filledDisplay.value,
+            body.field_docs
+          )}`
+        : `<h4>请求体</h4><pre>${escapeHtml(pretty(raw))}</pre>`
+    } else if (editablePrefix) {
+      bodyBlock = `<h4>请求体</h4><pre class="body-view">${escapeHtml(pretty(raw))}</pre><textarea class="body-edit" name="${PARAM_PREFIX.bodyRaw}" spellcheck="false">${escapeHtml(pretty(raw))}</textarea>`
+    } else {
+      bodyBlock = `<h4>请求体</h4><pre>${escapeHtml(pretty(raw))}</pre>`
+    }
+  }
+  return `${warningBlock}${bodyBlock}${actions}${fieldTable}`
 }
 
 function renderScripts(target: Target, settings: DocSettings): string {
