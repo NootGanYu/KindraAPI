@@ -235,6 +235,8 @@ async function main(): Promise<void> {
     assert(initialized.result.instructions.includes('接口说明'))
     assert(initialized.result.instructions.includes('完整 http(s)://host/path'))
     assert(initialized.result.instructions.includes('记录与安全'))
+    assert(initialized.result.instructions.includes('说明文本格式'), 'instructions 应要求说明分段')
+    assert(initialized.result.instructions.includes('段落之间空一行'), 'instructions 应给出分段写法')
     const tools = await rpc('tools/list', {})
     assert(tools.result.tools.some((t: any) => t.name === 'upsert_api' && t.inputSchema.properties.success_response.properties.field_docs.items.properties.enum_descriptions))
     assert(tools.result.tools.some((t: any) => t.name === 'upsert_api' && t.description.includes('每个已知')))

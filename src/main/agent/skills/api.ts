@@ -134,7 +134,7 @@ export const apiTools: AgentToolDefinition[] = [
   },
   {
     name: 'create_api_draft',
-    description: '在本机创建接口草稿（不保存正式定义）。必须提供名称、完整 http(s) URL 与接口说明 description；文档门禁不通过时不会创建。',
+    description: '在本机创建接口草稿（不保存正式定义）。必须提供名称、完整 http(s) URL 与接口说明 description；文档门禁不通过时不会创建。说明用纯文本分段、段落之间空一行，每段一个主题（用途、调用方式、状态口径等）。',
     parameters: {
       type: 'object',
       properties: {
@@ -142,7 +142,7 @@ export const apiTools: AgentToolDefinition[] = [
         name: { type: 'string' },
         method: { type: 'string' },
         url: { type: 'string' },
-        description: { type: 'string', description: '接口用途、调用方式、参数含义、状态口径与错误码' },
+        description: { type: 'string', description: '接口用途、调用方式、参数含义、状态口径与错误码；用纯文本分段、段落之间空一行，每段一个主题' },
         request: { type: 'object', description: '可选，完整 RequestModel；省略时使用空请求模板' },
         response: { type: 'object', description: '可选，完整 ResponseModel' }
       },

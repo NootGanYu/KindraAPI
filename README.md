@@ -141,6 +141,7 @@ npx electron-builder --win nsis zip --x64
 
 - `url` 必须填写完整的 `http://` 或 `https://` 地址，包含主机名和路径，不能只写 `/path`。项目使用环境前缀时可写 `{{baseUrl}}/path`，但 `baseUrl` 必须解析为完整地址。
 - 新建接口执行硬性文档校验：接口说明、完整 URL，以及每个已知请求/响应字段的 `description`、`type`、`required`、`nullable`、`enum` 均为必填；有枚举时必须提供 `enum_descriptions`。缺失任一项时服务端拒绝写入且不保存。无法确定时先向用户确认，不能根据字段名或示例猜测。创建目录和数据模型时也应填写对应说明。
+- 说明文本（接口、目录、数据模型）统一用纯文本分段、段落之间空一行，按主题成段（接口建议顺序：用途 → 调用方式 → 开关/配置 → 状态口径 → 响应口径 → 串联关系 → 实测信息），不要把所有内容挤成一段。该约定写在 MCP `initialize` 的 instructions 与各写入工具的 description 中；服务端只做富文本清洗，不做格式硬校验。
 - 字段路径支持 `data.items[].id` 或 JSON Pointer `/data/items/*/id`；无需先在示例中填入该字段。
 - `required` 表示请求必填或响应必有，与 `nullable` 分开；嵌套字段的必填仅在父对象存在时生效。
 - `enum: null` 明确表示无限制；不提供规则表示待补充。枚举值保留 JSON 类型，`enum_descriptions` 按顺序对应。

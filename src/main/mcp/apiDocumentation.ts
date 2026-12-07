@@ -225,6 +225,7 @@ export const apiDocumentationProperties = {
     type: 'string',
     description:
       '接口说明（可含 HTML）。新建时必须填写：用途、调用方式、参数业务含义、状态口径、错误码与串联关系；不要只写“查询列表”。更新时省略保留原值。' +
+      '格式要求：纯文本分段、段落之间空一行，按「用途 → 调用方式 → 开关/配置 → 状态口径 → 响应口径 → 串联关系 → 实测信息」每段一个主题，不要挤成一段。' +
       '可内嵌原型图：<p>原型位置</p><img src="data:image/png;base64,..." alt="页面对应位置">，支持多张；data URL 单张不超过约 4MB 字符，也可用 http(s) 图片地址（分享页可访问）。'
   },
   parent_id: { type: 'string', description: '目标目录 target_id，根目录为 0；用 list_apis 确认，不要凭记忆填写' },
