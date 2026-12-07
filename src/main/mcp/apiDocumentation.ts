@@ -1,3 +1,4 @@
+import { sanitizeRichHtml } from '@shared/richText'
 import type {
   BodyModel,
   CustomAttribute,
@@ -220,7 +221,12 @@ export const apiDocumentationProperties = {
   source_key: { type: 'string', description: '项目内稳定且唯一的代码标识，如 OrderController.detail；重复调用更新同一接口。新建必需。' },
   name: { type: 'string' }, method: { type: 'string' },
   url: { type: 'string', description: HTTP_URL_DESCRIPTION },
-  description: { type: 'string', description: '接口说明。新建时必须填写：用途、调用方式、参数业务含义、状态口径、错误码与串联关系；不要只写“查询列表”。更新时省略保留原值' },
+  description: {
+    type: 'string',
+    description:
+      '接口说明（可含 HTML）。新建时必须填写：用途、调用方式、参数业务含义、状态口径、错误码与串联关系；不要只写“查询列表”。更新时省略保留原值。' +
+      '可内嵌原型图：<p>原型位置</p><img src="data:image/png;base64,..." alt="页面对应位置">，支持多张；data URL 单张不超过约 4MB 字符，也可用 http(s) 图片地址（分享页可访问）。'
+  },
   parent_id: { type: 'string', description: '目标目录 target_id，根目录为 0；用 list_apis 确认，不要凭记忆填写' },
   headers: paramsSchema, query: paramsSchema, paths: paramsSchema, cookies: paramsSchema,
   body: bodySchema, success_response: successSchema,
@@ -538,7 +544,9 @@ export function prepareApiDocumentation(args: Obj, allowNew = false): { target: 
     const parent = store.getTarget(projectId, string(args.parent_id, 'parent_id'))
     if (!parent || parent.target_type !== 'folder') throw new Error('父目录不存在')
   }
-  for (const key of ['name', 'url', 'description', 'parent_id', 'source_key'] as const) if (args[key] !== undefined) target[key] = string(args[key], key)
+  for (const key of ['name', 'url', 'parent_id', 'source_key'] as const) if (args[key] !== undefined) target[key] = string(args[key], key)
+  // 接口说明按富文本白名单清洗后再落盘：保留 <img data:>/http(s) 原型图，去掉脚本等危险标签。
+  if (args.description !== undefined) target.description = sanitizeRichHtml(string(args.description, 'description'))
   if (target.source_key) target.source_key = target.source_key.trim()
   if (args.method !== undefined) {
     const method = string(args.method, 'method').toUpperCase()

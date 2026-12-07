@@ -35,6 +35,7 @@ import {
 } from '@shared/factories'
 import * as store from '../storage/store'
 import { apiDocumentationProperties, HTTP_URL_DESCRIPTION, successSchema, writeApiDocumentation, patchSuccessResponse, patchParams, patchBody, documentationIssues } from './apiDocumentation'
+import { sanitizeRichHtml } from '@shared/richText'
 import { responseDocs } from '../docs/definition'
 import { sendRequest } from '../request/executor'
 import { runApiCase, runApiCases } from '../request/cases'
@@ -344,7 +345,8 @@ const TOOLS: ToolDefinition[] = [
       '编码 Agent 首选：一次提交完整接口文档（新建或增量更新）。接口交付统一写入 Kindra，不使用 Apifox 等外部工具。' +
       '硬性文档校验：新建必须填写接口说明 description 与完整 http(s) URL（含主机名和路径），每个已知请求参数、请求体字段和响应字段必须写明 description、type、required、nullable、enum，有枚举时必须提供逐项对应的 enum_descriptions；缺失任一项直接拒绝写入且不保存。更新时仅校验本次显式提交的字段，未提交字段保持原样。' +
       '交付约定：headers 至少包含 Authorization: Bearer <token>；JSON 接口再加 Content-Type: application/json 与 Accept: application/json（上传用 multipart/form-data，下载用 Accept: application/octet-stream）。显式写 Authorization 时把 auth.type 设为 none，不要只配 auth。请求示例每个字段都要真实可执行，禁止留空、{} 或 "xxx" 占位；Long 类型 ID 用字符串。响应示例必须来自 execute_api + save_response=true 的实测结果，不能手写。' +
-      'target_id 或稳定 source_key（推荐 Controller.method）定位；省略保留，remove/unset 显式删除。返回 documentation.complete 与逐字段待补充清单，仍有缺项需在最终回复中列出。',
+      'target_id 或稳定 source_key（推荐 Controller.method）定位；省略保留，remove/unset 显式删除。返回 documentation.complete 与逐字段待补充清单，仍有缺项需在最终回复中列出。' +
+      '接口说明可内嵌原型图 HTML：<p>原型位置</p><img src="data:image/png;base64,..." alt="页面对应位置">，可多张；写入前会按富文本白名单清洗。',
     requires_write: true, requires_execute: false,
     input_schema: schema(apiDocumentationProperties, ['project_id']),
     handler: args => writeApiDocumentation(args)
@@ -2412,7 +2414,7 @@ const TOOLS: ToolDefinition[] = [
     handler: (args) => {
       const target = apiTargetOf(args)
       const next: Target = { ...target }
-      if (typeof args.description === 'string') next.description = args.description
+      if (typeof args.description === 'string') next.description = sanitizeRichHtml(args.description)
       if (args.errors !== undefined) {
         const errors = Array.isArray(args.errors) ? args.errors : []
         next.design = {
@@ -2716,8 +2718,8 @@ for (const name of ['create_api', 'update_api']) {
     ? args => writeApiDocumentation(args, true)
     : args => writeApiDocumentation(args)
   tool.description = name === 'create_api'
-    ? '创建接口（推荐优先用 upsert_api 一次提交完整文档）。执行硬性文档校验：必须填写接口说明 description 与完整 http(s) URL；每个已知字段必须写明 description、type、required、nullable、enum，有枚举时必须提供 enum_descriptions。缺项拒绝写入且不保存。创建后仍需 execute_api(save_response=true) 保存真实响应示例。'
-    : '增量更新已有接口的 Header/Query/Path/Body 与响应示例，只改传入字段。headers/query/paths/cookies 按 key 增量合并，未提交的项保留；删除参数用 remove: true。修改接口说明请用 update_api_design 或 upsert_api，不要依赖本工具。本次显式提交的字段必须补齐 description、type、required、nullable、enum（有枚举需 enum_descriptions），未提交字段保留；缺项拒绝写入。URL 若提交必须是完整 http(s) 地址。'
+    ? '创建接口（推荐优先用 upsert_api 一次提交完整文档）。执行硬性文档校验：必须填写接口说明 description 与完整 http(s) URL；每个已知字段必须写明 description、type、required、nullable、enum，有枚举时必须提供 enum_descriptions。缺项拒绝写入且不保存。创建后仍需 execute_api(save_response=true) 保存真实响应示例。说明可内嵌原型图 <img src="data:image/...;base64,...">。'
+    : '增量更新已有接口的 Header/Query/Path/Body 与响应示例，只改传入字段。headers/query/paths/cookies 按 key 增量合并，未提交的项保留；删除参数用 remove: true。修改接口说明请用 update_api_design 或 upsert_api，不要依赖本工具。本次显式提交的字段必须补齐 description、type、required、nullable、enum（有枚举需 enum_descriptions），未提交字段保留；缺项拒绝写入。URL 若提交必须是完整 http(s) 地址。说明可内嵌原型图，写入前按富文本白名单清洗。'
 }
 
 const TOOL_MAP = new Map(TOOLS.map((tool) => [tool.name, tool]))

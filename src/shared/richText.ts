@@ -55,7 +55,11 @@ const BLOCKED_TAGS = new Set([
 ])
 
 const ALLOWED_ATTRS = new Set(['href', 'src', 'alt', 'title'])
-const MAX_IMAGE_DATA_URL = 200_000
+/**
+ * 内联图片 data URL 上限（字符数）。接口说明里的原型图以 base64 内嵌，
+ * 需容纳压缩后约 3MB 的图片（base64 膨胀约 4/3）。
+ */
+const MAX_IMAGE_DATA_URL = 4_200_000
 
 function isSafeUrl(value: string, allowDataImage = false): boolean {
   const url = value.trim()

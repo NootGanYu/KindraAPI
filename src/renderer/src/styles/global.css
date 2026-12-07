@@ -3301,8 +3301,14 @@ button {
   border: 1px solid #e3d9c6;
   padding: 4px 8px;
 }
-.api-desc-editor img {
+.api-desc-editor img,
+.api-doc-preview-desc img {
   max-width: 100%;
+  border-radius: 8px;
+  border: 1px solid var(--line-2);
+  box-shadow: 0 2px 10px rgba(60, 44, 20, 0.12);
+  background: #fffdf8;
+  margin: 6px 0;
 }
 .api-desc-editor a {
   color: #2f6bb0;
@@ -5626,9 +5632,6 @@ button.dev-state { background: none; border: 0; padding: 4px 0; cursor: pointer;
   color: #3d352a;
 }
 
-.api-doc-preview-desc img {
-  max-width: 100%;
-}
 
 .api-doc-preview-code {
   margin: 0;
