@@ -537,6 +537,8 @@ export const useApp = create<AppState>((set, get) => ({
       sendingRequestId: null
     })
     await get().syncTargets()
+    // 切换项目时恢复该项目自己的标签与激活项，避免界面清空、重启后又恢复出旧标签。
+    await restoreSessionTabs(projectId, get().targets)
   },
 
   createProject: async (name) => {

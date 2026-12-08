@@ -127,6 +127,8 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
     const saved = getProjectSession(projectId).expanded
     return saved ? saved : null
   })
+  // 搜索态的展开集合只影响当前视图，不写入会话；清空搜索后恢复原目录树。
+  const [searchExpanded, setSearchExpanded] = useState<React.Key[] | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const [newOpen, setNewOpen] = useState(false)
   const [renaming, setRenaming] = useState<TargetSummary | null>(null)
@@ -166,7 +168,17 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
 
   const allFolderKeys = useMemo(() => collectFolderKeys(treeData), [treeData])
   const allCollapsed = expanded !== null && expanded.length === 0
-  const expandedKeys = keyword ? allFolderKeys : expanded === null ? allFolderKeys : expanded
+  const searchCollapsed = searchExpanded !== null && searchExpanded.length === 0
+  const collapsed = keyword ? searchCollapsed : allCollapsed
+  const expandedKeys = keyword
+    ? searchExpanded ?? allFolderKeys
+    : expanded === null
+      ? allFolderKeys
+      : expanded
+
+  useEffect(() => {
+    setSearchExpanded(null)
+  }, [keyword])
 
   useEffect(() => {
     const saved = getProjectSession(projectId)
@@ -256,6 +268,10 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
   }
 
   const toggleCollapse = (): void => {
+    if (keyword) {
+      setSearchExpanded(searchCollapsed ? null : [])
+      return
+    }
     applyExpanded(allCollapsed ? null : [])
   }
 
@@ -521,9 +537,9 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
             )}
           </button>
         </Tooltip>
-        <Tooltip title={allCollapsed ? '展开全部' : '折叠全部'}>
+        <Tooltip title={collapsed ? '展开全部' : '折叠全部'}>
           <button className="mini" onClick={toggleCollapse}>
-            {allCollapsed ? (
+            {collapsed ? (
               <ArrowsAltOutlined style={{ fontSize: 13 }} />
             ) : (
               <ShrinkOutlined style={{ fontSize: 13 }} />
@@ -552,7 +568,10 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
             titleRender={titleRender as (node: DataNode) => React.ReactNode}
             selectedKeys={activeId ? [activeId] : []}
             expandedKeys={expandedKeys}
-            onExpand={(keys) => applyExpanded(keys)}
+            onExpand={(keys) => {
+              if (keyword) setSearchExpanded(keys)
+              else applyExpanded(keys)
+            }}
             onDrop={(info) => {
               const dropPos = info.node.pos.split('-')
               const relative = info.dropPosition - Number(dropPos[dropPos.length - 1])

@@ -147,13 +147,18 @@ function persistWindowState(): void {
   const maximized = mainWindow.isMaximized()
   // 最小化/最大化都记录还原后的普通 bounds。
   const bounds = mainWindow.getNormalBounds()
-  saveUiWindowState({
-    width: bounds.width,
-    height: bounds.height,
-    x: bounds.x,
-    y: bounds.y,
-    maximized
-  })
+  try {
+    saveUiWindowState({
+      width: bounds.width,
+      height: bounds.height,
+      x: bounds.x,
+      y: bounds.y,
+      maximized
+    })
+  } catch (error) {
+    // 磁盘故障不应阻断窗口关闭/退出守卫。
+    console.error('Failed to persist window state:', error)
+  }
 }
 
 function scheduleWindowStateSave(): void {
