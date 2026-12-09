@@ -10,7 +10,7 @@ import { modelDocumentation } from './schemas/modelDocumentation'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { App as AntApp, Button, Dropdown, Input, Popover, Segmented, Tag, Tooltip } from 'antd'
 import { CopyOutlined, DeleteOutlined, DownOutlined, MoreOutlined, PlusCircleOutlined } from '@ant-design/icons'
-import type { ModelSummary, Param, ResponseExample, SendRecord } from '@shared/types'
+import type { FieldDoc, ModelSummary, Param, ResponseExample, SendRecord } from '@shared/types'
 import { methodColor } from '@shared/httpMethods'
 import { createId } from '@shared/factories'
 import ModelPickerModal from './schemas/ModelPickerModal'
@@ -172,6 +172,56 @@ export default function ResponsePanel({
   }
   const example =
     (examples ?? []).find(item => item.example_id === selectedExample) ?? (examples ?? []).find((item) => item.expect?.is_default === 1) ?? (examples ?? [])[0] ?? null
+  const debugExample = useMemo(() => {
+    const list = examples ?? []
+    if (!debug || !response) return example
+    const byCode = list.filter(item => item.expect?.code === response.code)
+    if (byCode.length > 0) {
+      return (
+        byCode.find(item => item.example_id === selectedExample) ??
+        byCode.find(item => item.expect?.is_default === 1) ??
+        byCode[0]
+      )
+    }
+    return list.find(item => item.expect?.is_default === 1) ?? list[0] ?? null
+  }, [debug, response, examples, selectedExample, example])
+  const debugModelId = debug ? debugExample?.expect?.model_id : undefined
+  const [debugModelDocs, setDebugModelDocs] = useState<{ modelId: string; docs: FieldDoc[] } | null>(null)
+  useEffect(() => {
+    if (!debug || !debugModelId || !projectId) {
+      setDebugModelDocs(null)
+      return
+    }
+    let active = true
+    window.api.models
+      .resolveRefs(projectId, { $ref: `kindraapi://model/${debugModelId}` })
+      .then(result => {
+        if (!active) return
+        if (result.ok && result.data.warnings.length === 0) {
+          setDebugModelDocs({ modelId: debugModelId, docs: fieldDocsFromSchema(result.data.schema) })
+        } else {
+          setDebugModelDocs(null)
+        }
+      })
+      .catch(() => {
+        if (active) setDebugModelDocs(null)
+      })
+    return () => {
+      active = false
+    }
+  }, [debug, debugModelId, projectId, modelEpoch])
+  const exampleFieldDocs = useMemo(
+    () => mergeFieldDocs(fieldDocsFromSchema(example?.expect?.schema), example?.field_docs),
+    [example?.expect?.schema, example?.field_docs]
+  )
+  const debugFieldDocs = useMemo(() => {
+    const modelDocs =
+      debugModelId && debugModelDocs?.modelId === debugModelId ? debugModelDocs.docs : undefined
+    return mergeFieldDocs(
+      fieldDocsFromSchema(debugExample?.expect?.schema),
+      modelDocs ?? debugExample?.field_docs
+    )
+  }, [debugExample?.expect?.schema, debugExample?.field_docs, debugModelId, debugModelDocs])
   const isJsonExample = /json/i.test(example?.expect?.content_type ?? 'application/json')
   const contentTab = design && activeTab === 'Body' ? (isJsonExample ? designBodyView : '响应示例') : activeTab
   const latestExamples = useRef(examples)
@@ -365,7 +415,7 @@ export default function ResponsePanel({
     if (replace && exampleModelId) { message.warning('请先解除模型引用，再更新示例'); return }
     const captured = exampleFromRecord(record)
     captured.expect = { ...captured.expect, is_default: replace ? (example?.expect?.is_default ?? 0) : ((examples?.length ?? 0) === 0 ? 1 : 0) }
-    captured.field_docs = mergeFieldDocs(fieldDocsFromSchema(example?.expect?.schema), example?.field_docs).map(doc => ({ ...doc, doc_only: true }))
+    captured.field_docs = exampleFieldDocs.map(doc => ({ ...doc, doc_only: true }))
     if (replace && example) {
       const next = { ...example, ...captured, example_id: example.example_id, expect: { ...example.expect, ...captured.expect } }
       commitExamples((latestExamples.current ?? []).map(item => item.example_id === example.example_id ? next : item))
@@ -411,7 +461,7 @@ export default function ResponsePanel({
           compact={design}
           context="response"
           raw={example?.raw ?? ''}
-          docs={mergeFieldDocs(fieldDocsFromSchema(example?.expect?.schema), example?.field_docs)}
+          docs={exampleFieldDocs}
           valuesReadOnly={Boolean(exampleModelId) || !onChangeExamples || debug}
           mode={design ? 'design' : debug ? 'debug' : 'edit'}
           title={design ? '数据结构' : debug ? '字段值' : '字段说明'}
@@ -619,7 +669,7 @@ export default function ResponsePanel({
           </div>
         ) : null}
         {debug && record ? <>
-          {response && <DebugResponseBody key={record.record_id} body={bodyText} mime={response.mime.mime} base64={response.body_base64} charset={response.charset} filename={record.target_name} truncated={response.body_truncated}
+          {response && <DebugResponseBody key={record.record_id} body={bodyText} mime={response.mime.mime} base64={response.body_base64} charset={response.charset} filename={record.target_name} truncated={response.body_truncated} fieldDocs={debugFieldDocs}
             actions={onChangeExamples && <Dropdown trigger={['click']} menu={{ items: [{ key: 'new', label: '新增响应示例' }, { key: 'update', label: '更新当前示例（保留字段规则）', disabled: !example }], onClick: ({ key }) => saveRecordedExample(key === 'update') }}><button aria-label="保存为响应示例">保存为响应示例 <DownOutlined /></button></Dropdown>} />}
         </> : viewMode === 'pretty' ? (
           <JsonText className="resp-code" text={pretty(bodyText)} emptyText="(空响应体)" />

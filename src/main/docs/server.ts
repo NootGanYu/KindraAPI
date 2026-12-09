@@ -25,7 +25,8 @@ import type {
 import * as store from '../storage/store'
 import { sendRequest } from '../request/executor'
 import { descriptionToHtml, htmlToText } from '@shared/richText'
-import { buildFieldRows, buildFieldSchema, joinPointer, typeLabel, type JsonFieldRow } from '@shared/jsonFields'
+import { buildFieldRows, buildFieldSchema, typeLabel, type JsonFieldRow } from '@shared/jsonFields'
+import { buildAnnotatedJsonRows } from '@shared/annotatedJson'
 import { fillResponseExample } from '@shared/responseExample'
 import { createZip } from './zip'
 import { DEBUG_SCRIPT } from './debug-client'
@@ -763,71 +764,16 @@ function renderWarning(warnings: ExampleWarning[], raw: string): string {
   )}</div>`
 }
 
-interface AnnotatedJsonLine {
-  indent: number
-  text: string
-  /** 字段路径（数组元素用 `*`）；null 表示闭合行，不显示说明。 */
-  path: string[] | null
-}
-
-/** 标量或空容器的单行表示；非空容器返回 null 交给多行渲染。 */
-function inlineJson(value: unknown): string | null {
-  if (Array.isArray(value)) return value.length === 0 ? '[]' : null
-  if (value !== null && typeof value === 'object') {
-    return Object.keys(value as Record<string, unknown>).length === 0 ? '{}' : null
-  }
-  return JSON.stringify(value)
-}
-
-/** 与 JSON.stringify(value, null, 2) 等价的逐行输出，同时保留每行对应的字段路径。 */
-function buildAnnotatedJsonLines(value: unknown): AnnotatedJsonLine[] {
-  const lines: AnnotatedJsonLine[] = []
-  const emit = (value: unknown, indent: number, path: string[], prefix: string, comma: boolean): void => {
-    const inline = inlineJson(value)
-    if (inline !== null) {
-      lines.push({ indent, text: prefix + inline + (comma ? ',' : ''), path })
-      return
-    }
-    if (Array.isArray(value)) {
-      lines.push({ indent, text: prefix + '[', path })
-      value.forEach((item, index) =>
-        emit(item, indent + 1, [...path, '*'], '', index < value.length - 1)
-      )
-      lines.push({ indent, text: ']' + (comma ? ',' : ''), path: null })
-      return
-    }
-    const entries = Object.entries(value as Record<string, unknown>)
-    lines.push({ indent, text: prefix + '{', path })
-    entries.forEach(([key, item], index) =>
-      emit(item, indent + 1, [...path, key], JSON.stringify(key) + ': ', index < entries.length - 1)
-    )
-    lines.push({ indent, text: '}' + (comma ? ',' : ''), path: null })
-  }
-  emit(value, 0, [], '', false)
-  return lines
-}
-
-function descriptionByPath(docs: FieldDoc[] | undefined): Map<string, string> {
-  const map = new Map<string, string>()
-  for (const doc of docs ?? []) {
-    if (!doc || typeof doc.pointer !== 'string' || !doc.description) continue
-    map.set(doc.pointer, doc.description)
-  }
-  return map
-}
-
 /**
  * 响应示例注解视图：左栏带行号的 JSON，右栏逐行对齐字段 description 原文。
  * 属性/容器/元素行取对应路径说明，闭合行留空；始终左右两栏，窄屏由外层横向滚动。
  */
 function renderAnnotatedJson(value: unknown, docs: FieldDoc[] | undefined): string {
-  const descriptions = descriptionByPath(docs)
-  const rows = buildAnnotatedJsonLines(value)
-    .map((line, index) => {
-      const desc = line.path ? descriptions.get(joinPointer(line.path)) ?? '' : ''
-      const code = '  '.repeat(line.indent) + line.text
-      return `<tr><td class="annot-ln">${index + 1}</td><td class="annot-json">${escapeHtml(code)}</td><td class="annot-desc">${escapeHtml(desc)}</td></tr>`
-    })
+  const rows = buildAnnotatedJsonRows(value, docs)
+    .map(
+      row =>
+        `<tr><td class="annot-ln">${row.lineNumber}</td><td class="annot-json">${escapeHtml(row.code)}</td><td class="annot-desc">${escapeHtml(row.description)}</td></tr>`
+    )
     .join('')
   return `<div class="annot-scroll"><table class="annot"><tbody>${rows}</tbody></table></div>`
 }
