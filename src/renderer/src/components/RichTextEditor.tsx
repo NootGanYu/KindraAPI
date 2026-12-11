@@ -23,6 +23,7 @@ import {
   UnorderedListOutlined
 } from '@ant-design/icons'
 import { countRichText, descriptionToHtml, sanitizeRichHtml } from '@shared/richText'
+import { useMermaidRender } from '../mermaid'
 import { useTargetEditLock } from './TargetEditScope'
 
 interface Props {
@@ -113,6 +114,7 @@ export default function RichTextEditor({
   className = ''
 }: Props): JSX.Element {
   const editorRef = useRef<HTMLDivElement | null>(null)
+  const previewRef = useRef<HTMLDivElement | null>(null)
   const timerRef = useRef<number | null>(null)
   const pendingRef = useRef(false)
   const focusedRef = useRef(false)
@@ -128,7 +130,9 @@ export default function RichTextEditor({
 
   useTargetEditLock(lockWhileEditing && (focused || pending))
 
-  const previewHtml = useMemo(() => sanitizeRichHtml(html), [html])
+  // 编辑区可能包含刚输入的字面围栏，预览走 descriptionToHtml 才能转成 pre.mermaid。
+  const previewHtml = useMemo(() => descriptionToHtml(html), [html])
+  useMermaidRender(previewRef, mode === 'preview', [previewHtml])
 
   const clearTimer = (): void => {
     if (timerRef.current !== null) {
@@ -418,6 +422,7 @@ export default function RichTextEditor({
           style={{ display: mode === 'edit' ? 'block' : 'none', maxHeight }}
         />
         <div
+          ref={previewRef}
           className="api-desc-editor api-desc-preview"
           style={{ display: mode === 'preview' ? 'block' : 'none', maxHeight }}
           dangerouslySetInnerHTML={{

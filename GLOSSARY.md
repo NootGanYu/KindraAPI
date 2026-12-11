@@ -47,3 +47,12 @@
 
 ## 退出（Quit）
 经托盘退出或系统退出。触发未保存确认与脏标签自动保存，然后结束进程。
+
+## Mermaid 块（Mermaid Block）
+说明中以 ```mermaid / ~~~mermaid 围栏或 `<pre class="mermaid">` 标记的流程图源码块。渲染时画成 SVG；语法错误时只降级该块为源码加错误提示。源码仍是说明字符串的一部分，不改存储结构。
+
+## Mermaid 占位结构（Mermaid Placeholder）
+清洗后仍保留的 `<pre class="mermaid">` 标记，用于让各渲染端定位 Mermaid 块。它是富文本白名单中唯一按取值放行 `class` 的例外。
+
+## 渲染面（Render Surface）
+需要显示 Mermaid 图的四个位置：应用内预览、编辑器预览、在线分享页、离线导出（单文件 HTML / ZIP）。

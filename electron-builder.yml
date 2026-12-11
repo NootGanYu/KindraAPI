@@ -19,6 +19,8 @@ extraResources:
     to: trayTemplate@2x.png
   - from: mcp-stdio.cjs
     to: mcp-stdio.cjs
+  - from: resources/share-assets
+    to: share-assets
 
 asar: true
 

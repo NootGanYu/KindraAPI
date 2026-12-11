@@ -5411,6 +5411,77 @@ button.dev-state { background: none; border: 0; padding: 4px 0; cursor: pointer;
   cursor: default;
 }
 
+/* 编辑态仍展示围栏源码，并标注类型；伪元素不进入可编辑/保存结构。 */
+.api-desc-editor:not(.api-desc-preview) pre.mermaid {
+  position: relative;
+  padding-top: 24px;
+}
+
+.api-desc-editor:not(.api-desc-preview) pre.mermaid::before {
+  content: 'mermaid';
+  position: absolute;
+  top: 5px;
+  left: 8px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: #efe5d2;
+  color: #8a6b3b;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  line-height: 14px;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* Mermaid preview */
+.mermaid-block {
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 8px 0;
+  padding: 4px 0;
+}
+
+/* 保留 mermaid 输出自身的宽度，超出容器时在块内横向滚动。 */
+.mermaid-block svg {
+  height: auto;
+  max-width: none;
+}
+
+.mermaid-fallback {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border: 1px solid #e8e2d7;
+  border-left: 3px solid #c98b3b;
+  border-radius: 4px;
+  background: #fffdf8;
+  color: #6b5d48;
+}
+
+.mermaid-error {
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: #b23b2e;
+  word-break: break-word;
+}
+
+.mermaid-fallback pre {
+  margin: 0;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 4px;
+  background: #f7f3ea;
+  overflow: auto;
+  color: #3d352a;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  white-space: pre;
+}
+
+.mermaid-fallback code {
+  font-family: inherit;
+}
+
 /* Design body actions */
 .design-body-toolbar {
   display: flex;
