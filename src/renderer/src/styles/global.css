@@ -1593,14 +1593,18 @@ body {
   height: 29px; min-height: 29px; display: flex; align-items: center; border-radius: 4px; padding: 0 4px;
   flex: 1 1 auto; min-width: 0; overflow: hidden; --tree-row-bg: transparent;
 }
-.tree-panel .ant-tree-title { flex: 1 1 auto; min-width: 0; overflow: hidden; }
+/* 标题铺满整行高度，插入线可直接贴到行边界。 */
+.tree-panel .ant-tree-title { flex: 1 1 auto; min-width: 0; align-self: stretch; display: flex; align-items: center; }
 .tree-panel .ant-tree-node-content-wrapper:hover { --tree-row-bg: var(--primary-hover-2); background: var(--tree-row-bg); }
-.tree-panel .ant-tree-node-content-wrapper.ant-tree-node-selected { --tree-row-bg: var(--primary-hover-2); background: var(--tree-row-bg) !important; }
+.tree-panel .ant-tree-node-content-wrapper.ant-tree-node-selected {
+  --tree-row-bg: var(--primary-soft-2); background: var(--tree-row-bg) !important;
+  box-shadow: inset 2px 0 0 var(--primary-2);
+}
 .tree-panel .ant-tree-treenode:focus-within .ant-tree-node-content-wrapper,
 .tree-panel .ant-tree-treenode-active .ant-tree-node-content-wrapper { --tree-row-bg: var(--primary-hover-2); background: var(--tree-row-bg); }
 .tree-panel .ant-tree-switcher { width: 14px; display: flex; align-items: center; justify-content: center; }
 .tree-panel .ant-tree-indent-unit { width: 14px; }
-.tree-node { position: relative; display: flex; align-items: center; gap: 7px; width: 100%; min-width: 0; }
+.tree-node { position: relative; display: flex; align-items: center; gap: 7px; width: 100%; height: 100%; min-width: 0; }
 .tree-node-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 悬停时才浮出，不占常态宽度；底色与当前行一致，遮住名称尾部。 */
 .tree-node-actions {
@@ -1612,6 +1616,32 @@ body {
 .tree-node:hover .tree-node-actions,
 .tree-panel .ant-tree-treenode:focus-within .tree-node-actions,
 .tree-panel .ant-tree-treenode-active .tree-node-actions { opacity: 1; pointer-events: auto; }
+/* antd 会无条件覆盖 dropIndicatorRender，默认指示器需用 CSS 隐藏，避免与自定义提示混淆。 */
+.tree-panel .ant-tree-drop-indicator { display: none !important; }
+/* 拖动落点提示：同级插入线 vs 移入文件夹，两种视觉语言互不混淆 */
+.tree-panel .tree-node.is-drop-inside {
+  background: var(--primary-soft-2); border-radius: 4px;
+  box-shadow: inset 0 0 0 1.5px var(--primary-2);
+}
+.tree-drop-into-tag {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  height: 18px; line-height: 18px; padding: 0 7px; border-radius: 9px;
+  background: var(--primary-2); color: #fff; font-size: 10.5px; font-weight: 600;
+  letter-spacing: .04em; pointer-events: none; z-index: 3;
+}
+.tree-drop-line {
+  position: absolute; left: 0; right: 0; height: 2px; border-radius: 1px;
+  background: var(--primary-2); box-shadow: 0 0 0 1px rgba(138, 107, 59, .28);
+  pointer-events: none; z-index: 2;
+}
+.tree-drop-line.before { top: 0; }
+.tree-drop-line.after { bottom: 0; }
+.tree-panel.is-dragging .tree-node-actions { opacity: 0 !important; pointer-events: none !important; }
+.tree-drag-badge {
+  position: fixed; top: 0; left: 0; z-index: 2100; padding: 3px 10px;
+  border-radius: 12px; background: var(--primary-2); color: #fff; font-size: 11.5px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .18); pointer-events: none; white-space: nowrap;
+}
 .method-text { font-family: var(--mono); font-size: 10.5px; font-weight: 700; color: #b8862b; letter-spacing: .02em; flex: none; }
 
 /* resize handles */

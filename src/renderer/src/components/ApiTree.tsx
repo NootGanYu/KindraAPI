@@ -52,6 +52,19 @@ interface TreeNode extends DataNode {
 
 type Filter = 'all' | 'api' | 'folder'
 
+type DropMode = 'before' | 'inside' | 'after'
+
+interface DropHint {
+  key: string
+  mode: DropMode
+}
+
+interface DropOptions {
+  dragNode: DataNode
+  dropNode: DataNode
+  dropPosition: -1 | 0 | 1
+}
+
 interface NewEntry {
   key: string
   label: string
@@ -119,6 +132,7 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
   const [filter, setFilter] = useState<Filter>('all')
   const [ascending, setAscending] = useState(true)
   const { refreshing, run: runRefreshFeedback } = useRefreshFeedback()
+  const searching = keyword.trim().length > 0
 
   const refreshTree = (): void => {
     void runRefreshFeedback(() => reloadTargets())
@@ -134,6 +148,15 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
   const [renaming, setRenaming] = useState<TargetSummary | null>(null)
   const [renameValue, setRenameValue] = useState('')
   const [describing, setDescribing] = useState<TargetSummary | null>(null)
+  const [selectedKeys, setSelectedKeys] = useState<string[]>(() => (activeId ? [activeId] : []))
+  const [dropHint, setDropHint] = useState<DropHint | null>(null)
+  const [dragging, setDragging] = useState(false)
+  const [dragGroupSize, setDragGroupSize] = useState(0)
+  const selectionAnchorRef = useRef<string | null>(activeId ?? null)
+  const dragKeysRef = useRef<string[]>([])
+  const dropHintRef = useRef<DropHint | null>(null)
+  const dragBadgeRef = useRef<HTMLDivElement | null>(null)
+  const dragPointRef = useRef({ x: 0, y: 0 })
 
   const filtered = useMemo(() => {
     const kw = keyword.trim().toLowerCase()
@@ -161,6 +184,18 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
   }, [targets, keyword, filter])
 
   const treeData = useMemo(() => buildTree(filtered, ascending), [filtered, ascending])
+  // treeData 覆盖「当前过滤下可达」的全部节点（含折叠子项），排除被过滤掉的嵌套项。
+  const treeDataIds = useMemo(() => {
+    const ids = new Set<string>()
+    const walk = (nodes: TreeNode[]): void => {
+      for (const node of nodes) {
+        ids.add(String(node.key))
+        if (node.children) walk(node.children as TreeNode[])
+      }
+    }
+    walk(treeData)
+    return ids
+  }, [treeData])
 
   const selectedItem = targets.find((item) => item.target_id === activeId)
   const preferredParent =
@@ -169,12 +204,127 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
   const allFolderKeys = useMemo(() => collectFolderKeys(treeData), [treeData])
   const allCollapsed = expanded !== null && expanded.length === 0
   const searchCollapsed = searchExpanded !== null && searchExpanded.length === 0
-  const collapsed = keyword ? searchCollapsed : allCollapsed
-  const expandedKeys = keyword
+  const collapsed = searching ? searchCollapsed : allCollapsed
+  const expandedKeys = searching
     ? searchExpanded ?? allFolderKeys
     : expanded === null
       ? allFolderKeys
       : expanded
+
+  // 选中集合与「当前打开项」解耦：打开项变化时若不在选中集合内，则收敛为该项。
+  useEffect(() => {
+    setSelectedKeys((prev) => {
+      if (!activeId) return prev.length === 0 ? prev : []
+      return prev.includes(activeId) ? prev : [activeId]
+    })
+    selectionAnchorRef.current = activeId ?? null
+  }, [activeId])
+
+  // 搜索态只允许单选/打开，避免扁平化视图下整组移动造成误操作。
+  useEffect(() => {
+    if (!searching) return
+    setSelectedKeys(activeId ? [activeId] : [])
+    selectionAnchorRef.current = activeId ?? null
+  }, [searching, activeId])
+
+  const visibleKeys = useMemo(() => {
+    const expandedSet = new Set(expandedKeys.map(String))
+    const keys: string[] = []
+    const walk = (nodes: TreeNode[]): void => {
+      for (const node of nodes) {
+        keys.push(String(node.key))
+        if (node.children && expandedSet.has(String(node.key))) walk(node.children as TreeNode[])
+      }
+    }
+    walk(treeData)
+    return keys
+  }, [treeData, expandedKeys])
+
+  // 全量树顺序（含折叠项），用于批量拖动时保持组内相对顺序。
+  const treeOrder = useMemo(() => {
+    const byParent = new Map<string, TargetSummary[]>()
+    for (const item of targets) {
+      const list = byParent.get(item.parent_id) ?? []
+      list.push(item)
+      byParent.set(item.parent_id, list)
+    }
+    for (const list of byParent.values()) {
+      list.sort((a, b) => (ascending ? a.sort - b.sort : b.sort - a.sort))
+    }
+    const order = new Map<string, number>()
+    let position = 0
+    const walk = (parentId: string): void => {
+      for (const item of byParent.get(parentId) ?? []) {
+        order.set(item.target_id, position)
+        position += 1
+        if (item.target_type === 'folder') walk(item.target_id)
+      }
+    }
+    walk('0')
+    return order
+  }, [targets, ascending])
+
+  const targetById = useMemo(
+    () => new Map(targets.map((item) => [item.target_id, item])),
+    [targets]
+  )
+
+  const isInside = (nodeId: string, ancestorId: string): boolean => {
+    let current = targetById.get(nodeId)
+    while (current) {
+      if (current.parent_id === ancestorId) return true
+      current = targetById.get(current.parent_id)
+    }
+    return false
+  }
+
+  const sortByTreeOrder = (keys: string[]): string[] =>
+    [...keys].sort((a, b) => (treeOrder.get(a) ?? 0) - (treeOrder.get(b) ?? 0))
+
+  // 只移动当前过滤下可达的顶层选中项；后代随祖先一起移动，避免把子树拍平到目标父级。
+  const selectedMoveKeys = (): string[] => {
+    const visibleSelected = sortByTreeOrder(selectedKeys.filter((id) => treeDataIds.has(id)))
+    const selectedSet = new Set(visibleSelected)
+    return visibleSelected.filter((id) => {
+      let parentId = targetById.get(id)?.parent_id
+      while (parentId && parentId !== '0') {
+        if (selectedSet.has(parentId)) return false
+        parentId = targetById.get(parentId)?.parent_id
+      }
+      return true
+    })
+  }
+
+  const handleSelect = (info: { node: DataNode; nativeEvent?: MouseEvent }): void => {
+    const id = String(info.node.key)
+    if (!id) return
+    if (searching) {
+      setSelectedKeys([id])
+      selectionAnchorRef.current = id
+      void openTarget(id)
+      return
+    }
+    const native = info.nativeEvent
+    if (native?.shiftKey && selectionAnchorRef.current) {
+      const from = visibleKeys.indexOf(selectionAnchorRef.current)
+      const to = visibleKeys.indexOf(id)
+      if (from >= 0 && to >= 0) {
+        const [start, end] = from <= to ? [from, to] : [to, from]
+        setSelectedKeys(visibleKeys.slice(start, end + 1))
+        return
+      }
+    }
+    if (native?.ctrlKey || native?.metaKey) {
+      setSelectedKeys((prev) =>
+        prev.includes(id) ? prev.filter((key) => key !== id) : [...prev, id]
+      )
+      selectionAnchorRef.current = id
+      return
+    }
+    setSelectedKeys([id])
+    selectionAnchorRef.current = id
+    void openTarget(id)
+  }
 
   useEffect(() => {
     setSearchExpanded(null)
@@ -268,55 +418,110 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
   }
 
   const toggleCollapse = (): void => {
-    if (keyword) {
+    if (searching) {
       setSearchExpanded(searchCollapsed ? null : [])
       return
     }
     applyExpanded(allCollapsed ? null : [])
   }
 
-  const moveNode = async (
-    dragId: string,
-    dropId: string,
+  const isInDragSubtree = (nodeId: string, dragKeys: string[]): boolean =>
+    dragKeys.some((dragId) => nodeId === dragId || isInside(nodeId, dragId))
+
+  const canDropAt = (targetKey: string, dropPosition: -1 | 0 | 1): boolean => {
+    const dragKeys = dragKeysRef.current
+    if (dragKeys.length === 0) return false
+    const target = targetById.get(targetKey)
+    if (!target) return false
+    if (dropPosition === 0) {
+      return target.target_type === 'folder' && !isInDragSubtree(target.target_id, dragKeys)
+    }
+    if (target.parent_id === '0') return true
+    return !isInDragSubtree(target.parent_id, dragKeys)
+  }
+
+  const applyDropHint = (next: DropHint | null): void => {
+    dropHintRef.current = next
+    setDropHint((prev) => (prev?.key === next?.key && prev?.mode === next?.mode ? prev : next))
+  }
+
+  const allowDrop = (options: DropOptions): boolean => {
+    const key = String(options.dropNode.key)
+    // rc-tree 对「拖起节点自身的间隙落点」会静默复位且不再回调，这里同步拒绝以免残留指示线。
+    const selfGap = options.dropPosition !== 0 && key === String(options.dragNode.key)
+    const allowed = !selfGap && canDropAt(key, options.dropPosition)
+    const next: DropHint | null = allowed
+      ? {
+          key,
+          mode:
+            options.dropPosition === 0
+              ? 'inside'
+              : options.dropPosition < 0
+                ? 'before'
+                : 'after'
+        }
+      : null
+    applyDropHint(next)
+    return allowed
+  }
+
+  const moveDragBadge = (event: React.DragEvent): void => {
+    dragPointRef.current = { x: event.clientX, y: event.clientY }
+    const badge = dragBadgeRef.current
+    if (!badge) return
+    badge.style.transform = `translate(${event.clientX + 14}px, ${event.clientY + 14}px)`
+  }
+
+  const clearDrag = (): void => {
+    dragKeysRef.current = []
+    setDragging(false)
+    setDragGroupSize(0)
+    applyDropHint(null)
+  }
+
+  const moveNodes = async (
+    dragKeys: string[],
+    dropKey: string,
     toGap: boolean,
     relative: number
   ): Promise<void> => {
-    if (dragId === dropId) return
-    const byId = new Map(targets.map((item) => [item.target_id, item]))
-    const drag = byId.get(dragId)
-    const drop = byId.get(dropId)
-    if (!drag || !drop) return
-
-    const isInside = (nodeId: string, ancestorId: string): boolean => {
-      let current = byId.get(nodeId)
-      while (current) {
-        if (current.parent_id === ancestorId) return true
-        current = byId.get(current.parent_id)
-      }
-      return false
-    }
+    const dragSet = new Set(dragKeys)
+    const dragItems = dragKeys
+      .map((id) => targetById.get(id))
+      .filter((item): item is TargetSummary => Boolean(item))
+    const drop = targetById.get(dropKey)
+    if (!drop || dragItems.length === 0) return
+    const dragIds = dragItems.map((item) => item.target_id)
+    const childrenOf = (parentId: string): TargetSummary[] =>
+      targets
+        .filter((item) => item.parent_id === parentId)
+        .sort((a, b) => (ascending ? a.sort - b.sort : b.sort - a.sort))
 
     let parentId: string
     let insertAt: number
     if (!toGap && drop.target_type === 'folder') {
-      if (isInside(drop.target_id, dragId)) return
+      if (isInDragSubtree(drop.target_id, dragIds)) return
       parentId = drop.target_id
-      insertAt = targets.filter((item) => item.parent_id === parentId).length
+      insertAt = childrenOf(parentId).filter((item) => !dragSet.has(item.target_id)).length
     } else {
       parentId = drop.parent_id
-      if (parentId === dragId || isInside(parentId, dragId)) return
-      const siblings = targets
-        .filter((item) => item.parent_id === parentId && item.target_id !== dragId)
-        .sort((a, b) => (ascending ? a.sort - b.sort : b.sort - a.sort))
-      const index = siblings.findIndex((item) => item.target_id === dropId)
-      if (index < 0) return
-      insertAt = toGap ? index + (relative > 0 ? 1 : 0) : index
+      if (isInDragSubtree(parentId, dragIds)) return
+      const all = childrenOf(parentId)
+      const siblings = all.filter((item) => !dragSet.has(item.target_id))
+      if (dragSet.has(dropKey)) {
+        // 落点在拖动组内：删除组后，该间隙等价于组前/组后的同一位置。
+        const indexAll = all.findIndex((item) => item.target_id === dropKey)
+        if (indexAll < 0) return
+        insertAt = all.slice(0, indexAll).filter((item) => !dragSet.has(item.target_id)).length
+      } else {
+        const index = siblings.findIndex((item) => item.target_id === dropKey)
+        if (index < 0) return
+        insertAt = index + (toGap && relative > 0 ? 1 : 0)
+      }
     }
 
-    const display = targets
-      .filter((item) => item.parent_id === parentId && item.target_id !== dragId)
-      .sort((a, b) => (ascending ? a.sort - b.sort : b.sort - a.sort))
-    display.splice(insertAt, 0, drag)
+    const display = childrenOf(parentId).filter((item) => !dragSet.has(item.target_id))
+    display.splice(insertAt, 0, ...dragItems)
     const orderedIds = display.map((item) => item.target_id)
     if (!ascending) orderedIds.reverse()
     try {
@@ -324,6 +529,42 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
     } catch (error) {
       message.error((error as Error).message)
     }
+  }
+
+  const handleDragStart = (info: { event: React.DragEvent; node: DataNode }): void => {
+    const id = String(info.node.key)
+    const isSelected = selectedKeys.includes(id)
+    const group = isSelected ? selectedMoveKeys() : [id]
+    dragKeysRef.current = group.length > 0 ? group : [id]
+    setDragging(true)
+    setDragGroupSize(
+      isSelected ? Math.max(selectedKeys.filter((key) => treeDataIds.has(key)).length, 1) : 1
+    )
+    applyDropHint(null)
+    moveDragBadge(info.event)
+  }
+
+  const handleDragLeave = (event: React.DragEvent): void => {
+    const related = event.relatedTarget
+    // 仅在离开树节点且未进入另一行时清空提示；进入树内空白区也要清空。
+    if (related instanceof Element && related.closest('.ant-tree-treenode')) return
+    applyDropHint(null)
+  }
+
+  const handleDrop = (info: {
+    node: DataNode & { pos?: string }
+    dropToGap: boolean
+    dropPosition: number
+  }): void => {
+    const dragKeys = dragKeysRef.current
+    // rc-tree 在无效落点可能保留上一次有效状态；没有自定义提示时一律不落位，保证「指示=落点」。
+    const hint = dropHintRef.current
+    clearDrag()
+    if (dragKeys.length === 0 || !hint) return
+    const dropKey = String(info.node.key)
+    const posParts = String(info.node.pos ?? '').split('-')
+    const relative = info.dropPosition - Number(posParts[posParts.length - 1] ?? 0)
+    void moveNodes(dragKeys, dropKey, info.dropToGap, relative)
   }
 
   const rowMenu = (item: TargetSummary): MenuProps['items'] => {
@@ -401,8 +642,12 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
   const titleRender = (node: TreeNode): React.ReactNode => {
     const item = node.item
     if (!item) return null
+    const hint = dropHint?.key === item.target_id ? dropHint.mode : null
     return (
-      <div className="tree-node" onDoubleClick={() => openRename(item)}>
+      <div
+        className={`tree-node${hint ? ` is-drop-${hint}` : ''}`}
+        onDoubleClick={() => openRename(item)}
+      >
         {item.target_type === 'folder' ? (
           <FolderOutlined style={{ color: '#a58a58', fontSize: 14 }} />
         ) : (
@@ -429,6 +674,12 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
             />
           </Dropdown>
         </span>
+        {hint === 'before' || hint === 'after' ? (
+          <span className={`tree-drop-line ${hint}`} aria-hidden="true" />
+        ) : null}
+        {hint === 'inside' ? (
+          <span className="tree-drop-into-tag" aria-hidden="true">移入</span>
+        ) : null}
       </div>
     )
   }
@@ -472,7 +723,7 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
   )
 
   return (
-    <div className="tree-panel">
+    <div className={`tree-panel${dragging ? ' is-dragging' : ''}`}>
       <div className="tree-search-row">
         <div className="tree-search">
           <SearchOutlined style={{ fontSize: 14, flex: 'none' }} />
@@ -563,29 +814,23 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
           <Tree
             blockNode
             showIcon={false}
-            draggable
+            multiple
+            draggable={searching ? false : { icon: false }}
             treeData={treeData}
             titleRender={titleRender as (node: DataNode) => React.ReactNode}
-            selectedKeys={activeId ? [activeId] : []}
+            selectedKeys={selectedKeys}
             expandedKeys={expandedKeys}
             onExpand={(keys) => {
-              if (keyword) setSearchExpanded(keys)
+              if (searching) setSearchExpanded(keys)
               else applyExpanded(keys)
             }}
-            onDrop={(info) => {
-              const dropPos = info.node.pos.split('-')
-              const relative = info.dropPosition - Number(dropPos[dropPos.length - 1])
-              void moveNode(
-                String(info.dragNode.key),
-                String(info.node.key),
-                info.dropToGap,
-                relative
-              )
-            }}
-            onSelect={(keys) => {
-              const id = String(keys[0] ?? '')
-              if (id) void openTarget(id)
-            }}
+            allowDrop={allowDrop}
+            onDragStart={handleDragStart}
+            onDragOver={(info) => moveDragBadge(info.event)}
+            onDragLeave={(info) => handleDragLeave(info.event)}
+            onDragEnd={clearDrag}
+            onDrop={handleDrop}
+            onSelect={(_, info) => handleSelect(info)}
           />
         )}
       </div>
@@ -619,6 +864,16 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
           onPressEnter={() => void submitRename()}
         />
       </Modal>
+
+      {dragging && dragGroupSize > 1 ? (
+        <div
+          ref={dragBadgeRef}
+          className="tree-drag-badge"
+          style={{ transform: `translate(${dragPointRef.current.x + 14}px, ${dragPointRef.current.y + 14}px)` }}
+        >
+          拖动 {dragGroupSize} 项
+        </div>
+      ) : null}
     </div>
   )
 }
