@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { ClipboardEvent } from 'react'
+import type { ClipboardEvent, ChangeEvent } from 'react'
 import { Dropdown, Tooltip } from 'antd'
 import {
   AlignCenterOutlined,
@@ -23,6 +23,7 @@ import {
   UnorderedListOutlined
 } from '@ant-design/icons'
 import { countRichText, descriptionToHtml, sanitizeRichHtml } from '@shared/richText'
+import { useMermaidRender } from '../mermaid'
 import { useTargetEditLock } from './TargetEditScope'
 
 interface Props {
@@ -47,6 +48,59 @@ const TABLE_HTML =
 
 const EMIT_DELAY = 800
 
+const IMAGE_MAX_SIDE = 2048
+const IMAGE_MAX_BYTES = 3 * 1024 * 1024
+const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+/** data URL 字符数上限须与 shared/richText 的 MAX_IMAGE_DATA_URL 一致。 */
+const IMAGE_MAX_DATA_URL = 4_200_000
+
+/** 读取图片并等比压缩到长边 2048 内，输出 WebP data URL；超限则降低质量。 */
+function fileToImageDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (!IMAGE_TYPES.includes(file.type)) {
+      reject(new Error('仅支持 PNG / JPEG / WebP / GIF'))
+      return
+    }
+    if (file.size > IMAGE_MAX_BYTES) {
+      reject(new Error('图片请小于 3MB'))
+      return
+    }
+    const reader = new FileReader()
+    reader.onerror = () => reject(new Error('读取图片失败'))
+    reader.onload = () => {
+      const image = new Image()
+      image.onerror = () => reject(new Error('无法解析图片'))
+      image.onload = () => {
+        const scale = Math.min(1, IMAGE_MAX_SIDE / Math.max(image.width, image.height))
+        const width = Math.max(1, Math.round(image.width * scale))
+        const height = Math.max(1, Math.round(image.height * scale))
+        const canvas = document.createElement('canvas')
+        canvas.width = width
+        canvas.height = height
+        const context = canvas.getContext('2d')
+        if (!context) {
+          reject(new Error('无法处理图片'))
+          return
+        }
+        context.drawImage(image, 0, 0, width, height)
+        let quality = 0.92
+        let dataUrl = canvas.toDataURL('image/webp', quality)
+        while (dataUrl.length > IMAGE_MAX_DATA_URL && quality > 0.5) {
+          quality -= 0.1
+          dataUrl = canvas.toDataURL('image/webp', quality)
+        }
+        if (dataUrl.length > IMAGE_MAX_DATA_URL) {
+          reject(new Error('图片压缩后仍然过大，请压缩后重试'))
+          return
+        }
+        resolve(dataUrl)
+      }
+      image.src = String(reader.result ?? '')
+    }
+    reader.readAsDataURL(file)
+  })
+}
+
 export default function RichTextEditor({
   value,
   onChange,
@@ -60,6 +114,7 @@ export default function RichTextEditor({
   className = ''
 }: Props): JSX.Element {
   const editorRef = useRef<HTMLDivElement | null>(null)
+  const previewRef = useRef<HTMLDivElement | null>(null)
   const timerRef = useRef<number | null>(null)
   const pendingRef = useRef(false)
   const focusedRef = useRef(false)
@@ -75,7 +130,9 @@ export default function RichTextEditor({
 
   useTargetEditLock(lockWhileEditing && (focused || pending))
 
-  const previewHtml = useMemo(() => sanitizeRichHtml(html), [html])
+  // 编辑区可能包含刚输入的字面围栏，预览走 descriptionToHtml 才能转成 pre.mermaid。
+  const previewHtml = useMemo(() => descriptionToHtml(html), [html])
+  useMermaidRender(previewRef, mode === 'preview', [previewHtml])
 
   const clearTimer = (): void => {
     if (timerRef.current !== null) {
@@ -177,10 +234,26 @@ export default function RichTextEditor({
     exec('createLink', url)
   }
 
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+
+  const insertImageFile = async (file: File): Promise<void> => {
+    try {
+      const dataUrl = await fileToImageDataUrl(file)
+      if (mode !== 'edit') setMode('edit')
+      exec('insertImage', dataUrl)
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : '插入图片失败')
+    }
+  }
+
   const insertImage = (): void => {
-    const url = window.prompt('输入图片地址（http/https 或 data:image）', 'https://')
-    if (!url) return
-    exec('insertImage', url)
+    fileInputRef.current?.click()
+  }
+
+  const onPickImage = (event: ChangeEvent<HTMLInputElement>): void => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (file) void insertImageFile(file)
   }
 
   const insertTable = (): void => insertHtml(TABLE_HTML)
@@ -191,6 +264,15 @@ export default function RichTextEditor({
   }
 
   const handlePaste = (event: ClipboardEvent<HTMLDivElement>): void => {
+    const imageItem = Array.from(event.clipboardData.items).find(
+      (item) => item.kind === 'file' && item.type.startsWith('image/')
+    )
+    if (imageItem) {
+      event.preventDefault()
+      const file = imageItem.getAsFile()
+      if (file) void insertImageFile(file)
+      return
+    }
     event.preventDefault()
     const text = event.clipboardData.getData('text/plain')
     document.execCommand('insertText', false, text)
@@ -234,6 +316,13 @@ export default function RichTextEditor({
 
   return (
     <div className={`api-desc-shell${className ? ` ${className}` : ''}`}>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        style={{ display: 'none' }}
+        onChange={onPickImage}
+      />
       <div className="api-desc-toolbar">
         {tool('标题', <FontSizeOutlined />, () => exec('formatBlock', '<h3>'), mode !== 'edit')}
         {tool('加粗', <BoldOutlined />, () => exec('bold'), mode !== 'edit')}
@@ -333,6 +422,7 @@ export default function RichTextEditor({
           style={{ display: mode === 'edit' ? 'block' : 'none', maxHeight }}
         />
         <div
+          ref={previewRef}
           className="api-desc-editor api-desc-preview"
           style={{ display: mode === 'preview' ? 'block' : 'none', maxHeight }}
           dangerouslySetInnerHTML={{

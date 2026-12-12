@@ -35,6 +35,7 @@ import {
 } from '@shared/factories'
 import * as store from '../storage/store'
 import { apiDocumentationProperties, HTTP_URL_DESCRIPTION, successSchema, writeApiDocumentation, patchSuccessResponse, patchParams, patchBody, documentationIssues } from './apiDocumentation'
+import { sanitizeRichHtml } from '@shared/richText'
 import { responseDocs } from '../docs/definition'
 import { sendRequest } from '../request/executor'
 import { runApiCase, runApiCases } from '../request/cases'
@@ -344,7 +345,9 @@ const TOOLS: ToolDefinition[] = [
       '编码 Agent 首选：一次提交完整接口文档（新建或增量更新）。接口交付统一写入 Kindra，不使用 Apifox 等外部工具。' +
       '硬性文档校验：新建必须填写接口说明 description 与完整 http(s) URL（含主机名和路径），每个已知请求参数、请求体字段和响应字段必须写明 description、type、required、nullable、enum，有枚举时必须提供逐项对应的 enum_descriptions；缺失任一项直接拒绝写入且不保存。更新时仅校验本次显式提交的字段，未提交字段保持原样。' +
       '交付约定：headers 至少包含 Authorization: Bearer <token>；JSON 接口再加 Content-Type: application/json 与 Accept: application/json（上传用 multipart/form-data，下载用 Accept: application/octet-stream）。显式写 Authorization 时把 auth.type 设为 none，不要只配 auth。请求示例每个字段都要真实可执行，禁止留空、{} 或 "xxx" 占位；Long 类型 ID 用字符串。响应示例必须来自 execute_api + save_response=true 的实测结果，不能手写。' +
-      'target_id 或稳定 source_key（推荐 Controller.method）定位；省略保留，remove/unset 显式删除。返回 documentation.complete 与逐字段待补充清单，仍有缺项需在最终回复中列出。',
+      'target_id 或稳定 source_key（推荐 Controller.method）定位；省略保留，remove/unset 显式删除。返回 documentation.complete 与逐字段待补充清单，仍有缺项需在最终回复中列出。' +
+      '接口说明可内嵌原型图 HTML：<p>原型位置</p><img src="data:image/png;base64,..." alt="页面对应位置">，可多张；写入前会按富文本白名单清洗。' +
+      '说明文本用纯文本分段、段落之间空一行，按「用途 → 调用方式 → 开关/配置 → 状态口径 → 响应口径 → 串联关系 → 实测信息」每段一个主题，不要挤成一段。',
     requires_write: true, requires_execute: false,
     input_schema: schema(apiDocumentationProperties, ['project_id']),
     handler: args => writeApiDocumentation(args)
@@ -374,7 +377,7 @@ const TOOLS: ToolDefinition[] = [
     input_schema: schema(
       {
         name: { type: 'string', description: '项目名称（≤64）' },
-        description: { type: 'string', description: '项目说明（≤1024）。Agent 应填写项目用途与范围；无法确定时向用户确认' }
+        description: { type: 'string', description: '项目说明（≤1024）。Agent 应填写项目用途与范围；用纯文本分段、段落之间空一行；无法确定时向用户确认' }
       },
       ['name']
     ),
@@ -440,7 +443,7 @@ const TOOLS: ToolDefinition[] = [
   },
   {
     name: 'create_folder',
-    description: '在项目中创建目录，可指定父目录（根为 0）。必须填写目录说明 description，说明该目录组织哪些接口或业务模块。创建后立即记录返回的 target_id，供 sync_openapi 的 folder_id、create_api/upsert_api 的 parent_id 使用。',
+    description: '在项目中创建目录，可指定父目录（根为 0）。必须填写目录说明 description，说明该目录组织哪些接口或业务模块；说明用纯文本分段、段落之间空一行，第一段写目录范围，第二段写使用约定或依赖。创建后立即记录返回的 target_id，供 sync_openapi 的 folder_id、create_api/upsert_api 的 parent_id 使用。',
     requires_write: true,
     requires_execute: false,
     input_schema: schema(
@@ -448,7 +451,7 @@ const TOOLS: ToolDefinition[] = [
         project_id: S.project,
         parent_id: { type: 'string', description: '父目录 ID，根为 0' },
         name: { type: 'string', description: '目录名称' },
-        description: { type: 'string', description: '目录说明（必填）。说明目录用途、包含的接口或业务范围' },
+        description: { type: 'string', description: '目录说明（必填）。说明目录用途、包含的接口或业务范围；用纯文本分段、段落之间空一行' },
         sort: { type: 'number', description: '排序值（可选）' }
       },
       ['project_id', 'name']
@@ -466,7 +469,7 @@ const TOOLS: ToolDefinition[] = [
   },
   {
     name: 'create_api',
-    description: '在项目指定目录下创建接口（根为 0）。执行与 upsert_api 相同的硬性文档校验：必须填写接口说明 description 与完整 http(s) URL；传入请求/响应字段时，每个已知字段必须写明 description、type、required、nullable、enum，有枚举时必须提供 enum_descriptions。缺失任一项将拒绝写入且不保存。',
+    description: '在项目指定目录下创建接口（根为 0）。执行与 upsert_api 相同的硬性文档校验：必须填写接口说明 description 与完整 http(s) URL；传入请求/响应字段时，每个已知字段必须写明 description、type、required、nullable、enum，有枚举时必须提供 enum_descriptions。缺失任一项将拒绝写入且不保存。说明用纯文本分段、段落之间空一行，每段一个主题（用途、调用方式、状态口径等），不要挤成一段。',
     requires_write: true,
     requires_execute: false,
     input_schema: schema(
@@ -476,7 +479,7 @@ const TOOLS: ToolDefinition[] = [
         name: { type: 'string', description: '接口名称' },
         method: { type: 'string', description: 'HTTP 方法，默认 GET' },
         url: { type: 'string', description: HTTP_URL_DESCRIPTION },
-        description: { type: 'string', description: '接口说明（必填）' }
+        description: { type: 'string', description: '接口说明（必填）。用纯文本分段、段落之间空一行，每段一个主题（用途、调用方式、状态口径等），不要挤成一段' }
       },
       ['project_id', 'name', 'url', 'description']
     ),
@@ -607,7 +610,7 @@ const TOOLS: ToolDefinition[] = [
   },
   {
     name: 'move_target',
-    description: '移动接口或目录到指定父目录，可同时重命名或补充说明。用于维护目录说明时，必须传入有业务含义的 description。修改接口说明优先使用 update_api_design 或 upsert_api。',
+    description: '移动接口或目录到指定父目录，可同时重命名或补充说明。用于维护目录说明时，必须传入有业务含义的 description，并用纯文本分段、段落之间空一行。修改接口说明优先使用 update_api_design 或 upsert_api。',
     requires_write: true,
     requires_execute: false,
     input_schema: schema(
@@ -1769,7 +1772,7 @@ const TOOLS: ToolDefinition[] = [
   },
   {
     name: 'create_data_model',
-    description: '创建数据模型或模型目录。Agent 必须填写模型/目录说明，并为 schema 中每个已知字段填写 description 业务含义。',
+    description: '创建数据模型或模型目录。Agent 必须填写模型/目录说明，并为 schema 中每个已知字段填写 description 业务含义。说明用纯文本分段、段落之间空一行：第一段写业务含义与归属，第二段写关键字段口径或约束。',
     requires_write: true,
     requires_execute: false,
     input_schema: schema(
@@ -1779,7 +1782,7 @@ const TOOLS: ToolDefinition[] = [
         parent_id: { type: 'string', description: '父目录，默认 0' },
         model_type: { type: 'string', enum: ['model', 'folder'] },
         alias: { type: 'string' },
-        description: { type: 'string', description: '模型或模型目录说明（必填）。说明业务范围与用途' },
+        description: { type: 'string', description: '模型或模型目录说明（必填）。说明业务范围与用途；用纯文本分段、段落之间空一行' },
         schema: {
           type: 'object',
           description: 'JSON Schema。每个已知字段应在 properties.*.description 中填写业务含义；无法确定时保留未知'
@@ -1810,7 +1813,7 @@ const TOOLS: ToolDefinition[] = [
   },
   {
     name: 'update_data_model',
-    description: '更新数据模型名称、别名、目录、说明或 schema。修改 schema 时应同时补齐每个已知字段的 description 业务含义。',
+    description: '更新数据模型名称、别名、目录、说明或 schema。修改 schema 时应同时补齐每个已知字段的 description 业务含义。说明用纯文本分段、段落之间空一行，每段一个主题。',
     requires_write: true,
     requires_execute: false,
     input_schema: schema(
@@ -1820,7 +1823,7 @@ const TOOLS: ToolDefinition[] = [
         name: { type: 'string' },
         alias: { type: 'string' },
         parent_id: { type: 'string' },
-        description: { type: 'string', description: '模型或模型目录说明' },
+        description: { type: 'string', description: '模型或模型目录说明。用纯文本分段、段落之间空一行' },
         schema: {
           type: 'object',
           description: 'JSON Schema。每个已知字段应在 properties.*.description 中填写业务含义'
@@ -2384,6 +2387,7 @@ const TOOLS: ToolDefinition[] = [
     description:
       '更新接口设计：说明、错误码表、请求或响应定义（需要写入权限）。' +
       '修改接口说明优先用本工具或 upsert_api；说明至少包含用途、调用方式、参数含义、状态口径与错误码，不要只写“查询列表”。' +
+      '说明文本用纯文本分段、段落之间空一行，每段一个主题，不要挤成一段。' +
       'request/response 传入即整组替换；errors 传空数组表示清空。本工具不改 Header 值与响应示例的快照。',
     requires_write: true,
     requires_execute: false,
@@ -2391,7 +2395,7 @@ const TOOLS: ToolDefinition[] = [
       {
         project_id: S.project,
         target_id: S.target,
-        description: { type: 'string' },
+        description: { type: 'string', description: '接口说明。用纯文本分段、段落之间空一行，每段一个主题（用途、调用方式、状态口径等）' },
         errors: {
           type: 'array',
           description: '错误码表；传入空数组表示清空',
@@ -2412,7 +2416,7 @@ const TOOLS: ToolDefinition[] = [
     handler: (args) => {
       const target = apiTargetOf(args)
       const next: Target = { ...target }
-      if (typeof args.description === 'string') next.description = args.description
+      if (typeof args.description === 'string') next.description = sanitizeRichHtml(args.description)
       if (args.errors !== undefined) {
         const errors = Array.isArray(args.errors) ? args.errors : []
         next.design = {
@@ -2716,8 +2720,8 @@ for (const name of ['create_api', 'update_api']) {
     ? args => writeApiDocumentation(args, true)
     : args => writeApiDocumentation(args)
   tool.description = name === 'create_api'
-    ? '创建接口（推荐优先用 upsert_api 一次提交完整文档）。执行硬性文档校验：必须填写接口说明 description 与完整 http(s) URL；每个已知字段必须写明 description、type、required、nullable、enum，有枚举时必须提供 enum_descriptions。缺项拒绝写入且不保存。创建后仍需 execute_api(save_response=true) 保存真实响应示例。'
-    : '增量更新已有接口的 Header/Query/Path/Body 与响应示例，只改传入字段。headers/query/paths/cookies 按 key 增量合并，未提交的项保留；删除参数用 remove: true。修改接口说明请用 update_api_design 或 upsert_api，不要依赖本工具。本次显式提交的字段必须补齐 description、type、required、nullable、enum（有枚举需 enum_descriptions），未提交字段保留；缺项拒绝写入。URL 若提交必须是完整 http(s) 地址。'
+    ? '创建接口（推荐优先用 upsert_api 一次提交完整文档）。执行硬性文档校验：必须填写接口说明 description 与完整 http(s) URL；每个已知字段必须写明 description、type、required、nullable、enum，有枚举时必须提供 enum_descriptions。缺项拒绝写入且不保存。创建后仍需 execute_api(save_response=true) 保存真实响应示例。说明可内嵌原型图 <img src="data:image/...;base64,...">。'
+    : '增量更新已有接口的 Header/Query/Path/Body 与响应示例，只改传入字段。headers/query/paths/cookies 按 key 增量合并，未提交的项保留；删除参数用 remove: true。修改接口说明请用 update_api_design 或 upsert_api，不要依赖本工具。本次显式提交的字段必须补齐 description、type、required、nullable、enum（有枚举需 enum_descriptions），未提交字段保留；缺项拒绝写入。URL 若提交必须是完整 http(s) 地址。说明可内嵌原型图，写入前按富文本白名单清洗。'
 }
 
 const TOOL_MAP = new Map(TOOLS.map((tool) => [tool.name, tool]))

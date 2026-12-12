@@ -4,7 +4,11 @@ import type { McpConfig, McpStatus } from '@shared/types'
 import * as store from '../storage/store'
 import { callTool, listToolInfos } from './tools'
 
-const MAX_LINE_BYTES = 1024 * 1024
+/**
+ * 单行请求上限。接口说明可内嵌 data URL 原型图（压缩后约 3MB，base64 约 4MB），
+ * 这里需为其留足余量；普通文档请求远小于该值。
+ */
+const MAX_LINE_BYTES = 10 * 1024 * 1024
 
 let server: net.Server | null = null
 let currentConfig: McpConfig | null = null

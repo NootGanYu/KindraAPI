@@ -32,8 +32,8 @@ export default function DocShareLinkDialog({ share, onClose }: Props): JSX.Eleme
   const url = share && status ? `${status.base_url}/share/${share.shareId}` : ''
 
   const copy = async (): Promise<void> => {
-    if (!url) return
-    const result = await window.api.app.copyText(url)
+    if (!url || !share) return
+    const result = await window.api.app.copyText(`${share.name}\n${url}`)
     if (result.ok) message.success('链接已复制')
     else message.error(result.error)
   }

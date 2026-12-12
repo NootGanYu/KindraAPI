@@ -27,8 +27,13 @@ ui-inventory/.env.local
 # Local flow regression bundle
 scripts/.flow-progress-smoke.cjs
 scripts/.flow-review-regressions.cjs
+# Local mermaid smoke bundle
+scripts/.mermaid-smoke.cjs
 # Isolated smoke test bundles
 .tmp/
+
+# Generated share runtime (rebuilt by scripts/build-share-assets.mjs)
+/resources/share-assets/
 
 # code-only branch: docs and analysis artifacts stay local, not tracked
 /docs/

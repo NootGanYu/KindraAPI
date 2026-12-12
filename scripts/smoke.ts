@@ -1269,6 +1269,12 @@ async function main(): Promise<void> {
   const docPage = await fetch(`${docBase}/share/${publicShare.share_id}`)
   assert(docPage.status === 200, 'doc page 200')
   const docHtml = await docPage.text()
+  assert(!docHtml.includes('mermaid.min.js') && !docHtml.includes('mermaid-init.js'), 'legacy doc omits Mermaid assets')
+  for (const asset of ['mermaid.min.js', 'mermaid-init.js']) {
+    const response = await fetch(`${docBase}/share-assets/${asset}`)
+    assert(response.status === 200, `doc Mermaid asset ${asset} is available`)
+    assert((await response.arrayBuffer()).byteLength > 100, `doc Mermaid asset ${asset} is non-empty`)
+  }
   assert(docHtml.includes('smoke 文档'), 'doc page contains name')
   assert(docHtml.includes('查询订单'), 'doc page contains api')
   assert(docHtml.includes('未授权'), 'doc page contains design errors')

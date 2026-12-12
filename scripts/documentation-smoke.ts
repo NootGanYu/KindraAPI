@@ -235,6 +235,8 @@ async function main(): Promise<void> {
     assert(initialized.result.instructions.includes('接口说明'))
     assert(initialized.result.instructions.includes('完整 http(s)://host/path'))
     assert(initialized.result.instructions.includes('记录与安全'))
+    assert(initialized.result.instructions.includes('说明文本格式'), 'instructions 应要求说明分段')
+    assert(initialized.result.instructions.includes('段落之间空一行'), 'instructions 应给出分段写法')
     const tools = await rpc('tools/list', {})
     assert(tools.result.tools.some((t: any) => t.name === 'upsert_api' && t.inputSchema.properties.success_response.properties.field_docs.items.properties.enum_descriptions))
     assert(tools.result.tools.some((t: any) => t.name === 'upsert_api' && t.description.includes('每个已知')))
@@ -280,6 +282,19 @@ async function main(): Promise<void> {
     assert.equal(store.listTargets(project.project_id).filter(t => t.target_type === 'api').length, 1)
     const legacy = await call('update_api', { target_id: id, response_example: { raw: { data: { items: [] } } } })
     assert(legacy.api.response.example[0].field_docs.some((d: any) => d.description === '新的状态说明'))
+
+    // 接口说明可内嵌原型图：MCP 写入后保留 <img>，危险标签被清洗，分享页能渲染。
+    const bigData = 'data:image/webp;base64,' + 'A'.repeat(1_500_000)
+    const withPrototype = await call('upsert_api', {
+      target_id: id,
+      description: '<p>原型位置</p><img src="' + bigData + '" alt="页面对应位置"><script>alert(1)</script>'
+    })
+    const rawDesc = String(withPrototype.api.description)
+    assert(rawDesc.includes('<img') && rawDesc.includes(bigData.slice(0, 60)), 'MCP 应保留内嵌原型图 <img>')
+    assert(!rawDesc.includes('<script'), 'MCP 应清洗 script 标签')
+    const storedDesc = String(store.getTarget(project.project_id, id)?.description)
+    assert(storedDesc.includes('<img') && !storedDesc.includes('<script'), '落盘说明应保留图片并去脚本')
+    console.log('done')
 
     const docPort = await freePort()
     store.saveDocServiceConfig({ enabled: true, port: docPort })

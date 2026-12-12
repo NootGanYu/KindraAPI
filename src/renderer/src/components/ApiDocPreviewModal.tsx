@@ -1,3 +1,4 @@
+import { useRef } from 'react'
 import { Modal, Tag } from 'antd'
 import type { AuthModel, Param, Target } from '@shared/types'
 import { descriptionToHtml } from '@shared/richText'
@@ -5,6 +6,7 @@ import { apiStatuses } from '@shared/apiStatuses'
 import { methodColor } from '@shared/httpMethods'
 import { tryPrettyJson } from '@shared/pretty'
 import JsonText from './JsonText'
+import { useMermaidRender } from '../mermaid'
 import { useApp } from '../store'
 
 const AUTH_LABELS: Record<string, string> = {
@@ -74,6 +76,8 @@ function codeText(raw?: string): string {
 
 export default function ApiDocPreviewModal({ open, target, onClose }: Props): JSX.Element {
   const project = useApp(state => state.project)
+  const descRef = useRef<HTMLDivElement | null>(null)
+  useMermaidRender(descRef, open, [target.target_id, target.description])
   const statuses = apiStatuses(project)
   const status = statuses.find(item => item.id === (target.mark_id || String(target.status ?? 1))) ?? statuses[0]
   const request = target.request
@@ -137,6 +141,7 @@ export default function ApiDocPreviewModal({ open, target, onClose }: Props): JS
       <section className="api-doc-preview-section">
         <h4>详细说明</h4>
         <div
+          ref={descRef}
           className="api-doc-preview-desc"
           dangerouslySetInnerHTML={{
             __html: descriptionToHtml(target.description ?? '') || '<p class="muted">暂无说明</p>'

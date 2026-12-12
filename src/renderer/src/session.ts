@@ -115,14 +115,24 @@ function scheduleSave(): void {
   }, SAVE_DELAY)
 }
 
-async function persist(projectId: string | null): Promise<void> {
+/**
+ * projectId 决定写哪个项目的现场；lastProjectId 决定“上次项目”指向。
+ * 切换项目时要保存旧项目标签，但“上次项目”必须立即指向新项目，
+ * 否则异常终止后会回到切走的旧项目。
+ */
+async function persist(projectId: string | null, lastProjectId?: string): Promise<void> {
   if (!initialized || !projectId) return
   const project = session.projects[projectId]
   if (!project) return
   const patch = normalizeUiProjectSession(project)
+  const targetLastId = lastProjectId ?? projectId
   try {
-    const result = await window.api.session.save({ projectId, lastProjectId: projectId, patch })
-    if (result.ok) session.lastProjectId = projectId
+    const result = await window.api.session.save({
+      projectId,
+      lastProjectId: targetLastId,
+      patch
+    })
+    if (result.ok) session.lastProjectId = targetLastId
   } catch (error) {
     // 会话是尽力而为：写失败不阻塞使用，下一次变更会重试。
     console.error('保存工作现场失败', error)
@@ -149,8 +159,8 @@ export function connectUiSessionRecorder(): () => void {
     const nextId = state.project?.project_id ?? null
     const prevId = prev.project?.project_id ?? null
     if (nextId !== prevId) {
-      // 切走前保存旧项目的最近标签；新项目在用户实际操作标签前不写入。
-      if (prevId) void persist(prevId)
+      // 切走前保存旧项目的最近标签；“上次项目”同时指向新项目。
+      if (prevId) void persist(prevId, nextId ?? undefined)
       currentProjectId = nextId
       if (nextId) ensureProjectSession(nextId)
       return

@@ -212,5 +212,59 @@ export const SHARE_SCRIPT = `(function () {
     apply()
   }
 
+  // 响应示例注解表：点击行高亮左右两栏，并在拖选时隔离另一列，避免复制混入。
+  function setupAnnotRows() {
+    const tables = document.querySelectorAll('table.annot')
+    if (!tables.length) return
+
+    function clearActive() {
+      const rows = document.querySelectorAll('.annot tr.annot-active')
+      for (let i = 0; i < rows.length; i++) rows[i].classList.remove('annot-active')
+    }
+
+    function releaseIsolation() {
+      const active = document.querySelectorAll('.annot.select-json, .annot.select-desc')
+      for (let i = 0; i < active.length; i++) {
+        active[i].classList.remove('select-json')
+        active[i].classList.remove('select-desc')
+      }
+    }
+
+    Array.prototype.forEach.call(tables, function (table) {
+      table.addEventListener('click', function (event) {
+        const target = event.target
+        if (!target || !target.closest) return
+        const cell = target.closest('td')
+        if (!cell || !table.contains(cell)) return
+        const selection = window.getSelection()
+        if (selection && !selection.isCollapsed) return
+        const row = cell.parentElement
+        if (!row || row.tagName !== 'TR') return
+        const wasActive = row.classList.contains('annot-active')
+        clearActive()
+        if (!wasActive) row.classList.add('annot-active')
+      })
+    })
+
+    document.addEventListener('mousedown', function (event) {
+      const target = event.target
+      if (!target || !target.closest) return
+      const cell = target.closest('.annot td')
+      if (!cell) return
+      const table = cell.closest('table.annot')
+      if (!table) return
+      table.classList.remove('select-json')
+      table.classList.remove('select-desc')
+      table.classList.add(cell.classList.contains('annot-desc') ? 'select-desc' : 'select-json')
+    })
+    document.addEventListener('mouseup', releaseIsolation)
+    document.addEventListener('mouseleave', releaseIsolation)
+    window.addEventListener('blur', releaseIsolation)
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') clearActive()
+    })
+  }
+
+  setupAnnotRows()
   setupNavSearch()
 })()`

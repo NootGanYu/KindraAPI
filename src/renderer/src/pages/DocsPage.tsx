@@ -132,13 +132,13 @@ export default function DocsPage(): JSX.Element {
   const shareUrl = (shareId: string): string =>
     status ? `${status.base_url}/share/${shareId}` : ''
 
-  const copyUrl = async (shareId: string): Promise<void> => {
-    const url = shareUrl(shareId)
+  const copyUrl = async (share: DocShareSummary): Promise<void> => {
+    const url = shareUrl(share.share_id)
     if (!url) {
       message.warning('分享服务尚未初始化')
       return
     }
-    const result = await window.api.app.copyText(url)
+    const result = await window.api.app.copyText(`${share.name}\n${url}`)
     if (result.ok) message.success('链接已复制')
     else message.error(result.error)
   }
@@ -386,7 +386,7 @@ export default function DocsPage(): JSX.Element {
                   </button>
                 </Tooltip>
                 <Tooltip title="复制链接">
-                  <button className="mini" onClick={() => void copyUrl(share.share_id)}>
+                  <button className="mini" onClick={() => void copyUrl(share)}>
                     <CopyOutlined style={{ fontSize: 14 }} />
                   </button>
                 </Tooltip>

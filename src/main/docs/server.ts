@@ -24,13 +24,21 @@ import type {
 } from '@shared/types'
 import * as store from '../storage/store'
 import { sendRequest } from '../request/executor'
-import { descriptionToHtml, htmlToText } from '@shared/richText'
+import { scanHtmlMermaid } from '@shared/mermaid'
+import { descriptionToHtml, descriptionToTextPreservingMermaid, htmlToText } from '@shared/richText'
 import { buildFieldRows, buildFieldSchema, joinPointer, typeLabel, type JsonFieldRow } from '@shared/jsonFields'
 import { buildAnnotatedJsonLines, descriptionByPath } from '@shared/annotatedJson'
 import { fillResponseExample } from '@shared/responseExample'
-import { createZip } from './zip'
+import { createZip, type ZipEntry } from './zip'
 import { DEBUG_SCRIPT } from './debug-client'
 import { SHARE_SCRIPT } from './share-client'
+import {
+  inlineMermaidScripts,
+  MERMAID_INIT_FILE,
+  MERMAID_INIT_SCRIPT,
+  MERMAID_RUNTIME_FILE,
+  readMermaidRuntime
+} from './mermaid-client'
 import { generateModelExample, type ExampleWarning } from '../schema/example'
 
 const DOC_HOST = '0.0.0.0'
@@ -585,7 +593,12 @@ pre{margin:8px 0 0;padding:13px 15px;background:var(--code);border:1px solid var
 .annot tr:last-child td{border-bottom:0}
 .annot .annot-ln{width:52px;background:var(--code);color:#b6ab97;text-align:right;font-variant-numeric:tabular-nums;user-select:none;white-space:nowrap;padding:0 10px}
 .annot .annot-json{width:60%;background:var(--code);white-space:pre}
-.annot .annot-desc{border-left:1px solid var(--line);color:var(--muted);white-space:pre-wrap;word-break:break-word;user-select:none}
+.annot .annot-desc{border-left:1px solid var(--line);color:var(--muted);white-space:pre-wrap;word-break:break-word}
+.annot.select-json .annot-desc{user-select:none}
+.annot.select-desc .annot-json{user-select:none}
+.annot tbody tr:hover td{background:#fbf7ee}
+.annot tbody tr.annot-active td{background:#fdf1d3}
+.annot tbody tr.annot-active .annot-ln{background:#f6e7c4;color:#7a6234}
 details.raw-request{margin-top:12px;border-top:1px dashed var(--line);padding-top:10px}
 details.raw-request summary{cursor:pointer;color:var(--gold);font-size:12.5px}
 .empty{padding:40px;text-align:center;color:var(--muted);background:#fff;border:1px dashed var(--line);border-radius:10px}
@@ -1182,6 +1195,8 @@ interface RenderCtx {
   lanHost: string
   /** 完整 HTML / 单 API HTML 使用页内锚点，不引用包外文件。 */
   singleFile?: boolean
+  /** 按需将共享 Mermaid 资源加入 ZIP；资源缺失时只显示源码。 */
+  includeZipMermaidAssets?: () => boolean
   /** 当前页面在 ZIP 内的路径，仅离线渲染使用 */
   currentFile: string
   /** target_id → ZIP 内路径，仅离线渲染使用 */
@@ -1515,7 +1530,32 @@ function renderShareShell(
         ctx.share.settings.allow_debug ? '<script src="/share-assets/debug.js"></script>' : ''
       }`
     : ''
-  return pageShell(title, `${body}${scripts}`)
+  const hasMermaid = body.includes('class="mermaid"') && scanHtmlMermaid(body).hasPlaceholder
+  const mermaidScripts = hasMermaid ? shareMermaidScripts(ctx) : ''
+  return pageShell(title, `${body}${scripts}${mermaidScripts}`, hasMermaid ? MERMAID_CSS : '')
+}
+
+const MERMAID_CSS = `
+.mermaid-block,.mermaid-fallback{max-width:100%;overflow-x:auto}
+.mermaid-block svg{height:auto;max-width:none!important}
+.mermaid-error{color:var(--red);font-size:.875rem;overflow-wrap:anywhere}
+`
+
+function mermaidScriptTags(href: (file: string) => string): string {
+  return [MERMAID_RUNTIME_FILE, MERMAID_INIT_FILE]
+    .map((file) => `<script src="${escapeHtml(href(file))}"></script>`)
+    .join('')
+}
+
+function shareMermaidScripts(ctx: RenderCtx): string {
+  if (!ctx.offline) return mermaidScriptTags((file) => `/share-assets/${file}`)
+  if (ctx.singleFile) {
+    const runtime = readMermaidRuntime()
+    return runtime ? inlineMermaidScripts(runtime) : ''
+  }
+  return ctx.includeZipMermaidAssets?.()
+    ? mermaidScriptTags((file) => relativeHref(ctx.currentFile, `assets/${file}`))
+    : ''
 }
 
 function folderCounts(view: ShareView, folderId: string): string {
@@ -1768,7 +1808,9 @@ function mdDocumentationTable(headings: string[], rows: string[][]): string {
 
 function descriptionToMarkdown(value: string): string {
   const html = descriptionToHtml(value)
-  const text = htmlToText(html)
+  const text = html.includes('class="mermaid"')
+    ? descriptionToTextPreservingMermaid(value)
+    : htmlToText(html)
   const images = [...html.matchAll(/<img\b[^>]*\bsrc=(?:"([^"]+)"|'([^']+)')[^>]*>/gi)].map(
     (match) => `![](${htmlToText(match[1] ?? match[2])})`
   )
@@ -2007,7 +2049,7 @@ function buildOpenApi30(
       }
     }
     const path = urlToOpenApiPath(api.url)
-    const description = htmlToText(descriptionToHtml(api.description ?? ''))
+    const description = descriptionToTextPreservingMermaid(api.description ?? '')
     const requestWarnings =
       settings.show_request && settings.show_body
         ? (view.warnings.requestBodies.get(api.target_id) ?? [])
@@ -2175,7 +2217,7 @@ function buildOpenApi30(
     info: {
       title: share.name,
       description:
-        htmlToText(descriptionToHtml(view.project.intro)) || `${view.project.name} 接口文档`,
+        descriptionToTextPreservingMermaid(view.project.intro) || `${view.project.name} 接口文档`,
       version: '1.0.0'
     },
     servers: (servers.size ? [...servers] : ['http://localhost']).map((url) => ({ url })),
@@ -2474,7 +2516,8 @@ function offlineCtx(
   view: ShareView,
   layout: ZipLayout,
   currentFile: string,
-  lanHost: string
+  lanHost: string,
+  includeZipMermaidAssets: () => boolean
 ): RenderCtx {
   return {
     share,
@@ -2482,6 +2525,7 @@ function offlineCtx(
     offline: true,
     lanHost,
     currentFile,
+    includeZipMermaidAssets,
     fileOf: (id) => layout.files.get(id) ?? null
   }
 }
@@ -2493,14 +2537,29 @@ function buildZip(
   rootFolderId?: string
 ): Buffer {
   const layout = buildZipLayout(view, rootFolderId)
-  const entries: Array<{ path: string; data: string }> = []
+  const entries: ZipEntry[] = []
+  const assets: ZipEntry[] = []
+  let checkedAssets = false
+  const includeZipMermaidAssets = (): boolean => {
+    if (!checkedAssets) {
+      checkedAssets = true
+      const runtime = readMermaidRuntime()
+      if (runtime) {
+        assets.push(
+          { path: `assets/${MERMAID_RUNTIME_FILE}`, data: runtime },
+          { path: `assets/${MERMAID_INIT_FILE}`, data: MERMAID_INIT_SCRIPT }
+        )
+      }
+    }
+    return assets.length > 0
+  }
   const single = singleShareRoot(view)
   const indexFile =
     rootFolderId ??
     (view.share.scope === 'folder' || view.share.scope === 'api'
       ? single?.target_id ?? null
       : null)
-  const indexCtx = offlineCtx(share, view, layout, 'index.html', lanHost)
+  const indexCtx = offlineCtx(share, view, layout, 'index.html', lanHost, includeZipMermaidAssets)
   const indexHtml = indexFile
     ? view.byId.get(indexFile)?.target_type === 'api'
       ? renderApiPage(indexCtx, indexFile)
@@ -2510,7 +2569,7 @@ function buildZip(
 
   for (const page of layout.pages) {
     if (page.file === 'index.html') continue
-    const ctx = offlineCtx(share, view, layout, page.file, lanHost)
+    const ctx = offlineCtx(share, view, layout, page.file, lanHost, includeZipMermaidAssets)
     const html =
       page.target.target_type === 'folder'
         ? renderFolderPage(ctx, page.target.target_id)
@@ -2519,7 +2578,7 @@ function buildZip(
   }
 
   const root = sanitizeSegment(share.name, 'docs')
-  return createZip(entries.map((entry) => ({ path: `${root}/${entry.path}`, data: entry.data })))
+  return createZip([...entries, ...assets].map((entry) => ({ path: `${root}/${entry.path}`, data: entry.data })))
 }
 
 function folderSelectionView(view: ShareView, folderId: string): ShareView | null {
@@ -2634,7 +2693,7 @@ export function produceShareContent(
         base.info && typeof base.info === 'object'
           ? { ...(base.info as Record<string, unknown>) }
           : {}
-      const description = htmlToText(descriptionToHtml(api.description ?? ''))
+      const description = descriptionToTextPreservingMermaid(api.description ?? '')
       const spec = {
         ...base,
         info: {
@@ -3078,6 +3137,29 @@ async function handleRequest(
 
   if (url.pathname === '/health') {
     sendText(res, 200, 'ok')
+    return
+  }
+
+  if (
+    url.pathname === `/share-assets/${MERMAID_RUNTIME_FILE}` ||
+    url.pathname === `/share-assets/${MERMAID_INIT_FILE}`
+  ) {
+    if (req.method !== 'GET') {
+      sendText(res, 405, 'Method Not Allowed')
+      return
+    }
+    const body = url.pathname.endsWith(`/${MERMAID_RUNTIME_FILE}`)
+      ? readMermaidRuntime()
+      : MERMAID_INIT_SCRIPT
+    if (!body) {
+      sendText(res, 404, 'Mermaid runtime unavailable')
+      return
+    }
+    res.writeHead(200, {
+      'Content-Type': 'application/javascript; charset=utf-8',
+      'Cache-Control': 'public, max-age=3600'
+    })
+    res.end(body)
     return
   }
 
