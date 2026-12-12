@@ -21,6 +21,7 @@ async function main() {
   requests.push({url:req.url,headers:req.headers,body})
   if(req.url==='/delay'){const timer=setTimeout(()=>res.end('late'),8000);res.on('close',()=>clearTimeout(timer));return}
   res.writeHead(200,{'Content-Type':'application/json','Set-Cookie':'fixture=yes; Path=/echo; HttpOnly; Secure; SameSite=Lax'})
+  if(req.url==='/annotated')body='İ'
   res.end(JSON.stringify({ok:true,url:req.url,headers:req.headers,body,items:[{name:'Ada'},{name:'Grace'}]}))
  })
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
@@ -67,6 +68,7 @@ async function main() {
  assert.equal(requests[0].url,'/users/42?tag=first&tag=b')
  assert.equal(requests[0].headers['content-type'],undefined)
  assert.equal(requests[0].headers['x-script'],'enabled')
+ assert.equal(await page.locator('pre.debug-response-code').count(),1,'无设计说明时保留原视图')
  await page.locator('.debug-response-assertions summary').click()
  assert((await page.locator('.debug-response-assertions').innerText()).includes('1 通过'))
  await page.getByRole('button',{name:'保存为响应示例',exact:true}).click();await page.getByRole('menuitem',{name:'新增响应示例',exact:true}).click()
@@ -143,6 +145,40 @@ async function main() {
  assert(await page.locator('.design-param-table.is-formdata').count())
  assert.deepEqual(errors,[])
  console.log('PASS Body直接编辑与美化、精简工具栏、窄分屏模式下拉、无渲染错误')
+ await page.evaluate(async ({projectId,base})=>{
+   const target=(await window.api.targets.create(projectId,'0','api')).data
+   target.name='注解验收接口';target.url=`${base}/annotated`
+   target.response={example:[{example_id:'annotated',raw:'{}',
+     expect:{code:200,is_default:1,content_type:'application/json',schema:{properties:{ok:{description:'成功标志'}}}},
+     field_docs:[{pointer:'/items/*/name',description:'姓名 <name>'}]}]}
+   const saved=await window.api.targets.save(projectId,target)
+   if(!saved.ok)throw Error(saved.error)
+ },{projectId,base})
+ await page.reload();await page.waitForSelector('.app-shell');await page.locator('.rail-btn').filter({hasText:'APIs'}).click()
+ await page.locator('.tree-node-name').getByText('注解验收接口',{exact:true}).click()
+ await page.locator('.mode-row .segmented').getByText('调试',{exact:true}).click();await send();await responseTab('实时响应')
+ const rows=page.locator('.debug-annot tr')
+ assert.deepEqual(await rows.filter({hasText:'"name"'}).locator('.debug-annot-desc').allTextContents(),['姓名 <name>','姓名 <name>'])
+ assert.equal(await rows.filter({hasText:'"ok"'}).locator('.debug-annot-desc').textContent(),'成功标志')
+ assert.equal(await rows.filter({hasText:'"url"'}).locator('.debug-annot-desc').textContent(),'')
+ assert.equal(await rows.locator('.debug-annot-desc').first().evaluate(el=>getComputedStyle(el).userSelect),'text')
+ await page.getByRole('button',{name:'换行展示',exact:true}).click()
+ assert.equal(await rows.locator('.debug-annot-json').first().evaluate(el=>getComputedStyle(el).whiteSpace),'pre-wrap')
+ const code=page.locator('.debug-response-code')
+ await page.addStyleTag({content:'.debug-response-code { max-height: 100px; }'})
+ await page.getByRole('button',{name:'搜索响应',exact:true}).click()
+ await page.getByRole('textbox',{name:'搜索响应内容'}).fill('"name"')
+ await page.getByRole('button',{name:'下一个匹配'}).click()
+ await until(()=>code.evaluate(el=>el.scrollTop>0))
+ assert.equal(await code.locator('mark.current').textContent(),'"name"','含 İ 时仍按原文偏移高亮')
+ assert.equal(await rows.filter({has:page.locator('mark.current')}).locator('.debug-annot-desc').textContent(),'姓名 <name>')
+ const top=await code.evaluate(el=>el.scrollTop)
+ await page.getByRole('button',{name:'关闭搜索'}).click()
+ assert.equal(await code.evaluate(el=>el.scrollTop),top,'关闭搜索应保留命中位置')
+ await select(page.getByRole('combobox',{name:'响应显示格式'}),'Text')
+ assert.equal(await page.locator('pre.debug-response-code').count(),1)
+ assert.deepEqual(errors,[])
+ console.log('PASS #16 实时响应合并字段说明、通配数组、未维护字段、选择、换行与格式切换')
 }
 main().catch(async error=>{console.error(error);if(page)await page.screenshot({path:path.join(artifacts,'failure.png')}).catch(()=>{});process.exitCode=1}).finally(async()=>{
  if(app){await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().forEach(w=>w.destroy())).catch(()=>{});await app.close()}
