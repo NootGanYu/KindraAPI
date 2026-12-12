@@ -4,16 +4,24 @@ import { CopyOutlined, DownloadOutlined, SearchOutlined, CloseOutlined, EnterOut
 import { JsonView, PreviewView } from './ResponseViews'
 import { isJsonText } from './JsonCode'
 import { highlightJsonHtml } from '@shared/jsonHighlight'
+import { buildAnnotatedJsonLines, descriptionByPath } from '@shared/annotatedJson'
+import { joinPointer } from '@shared/jsonFields'
+import type { FieldDoc } from '@shared/types'
 
-interface Props { body: string; mime: string; base64?: string; charset?: string; filename?: string; truncated?: boolean; actions?: React.ReactNode }
+interface Props { body: string; mime: string; base64?: string; charset?: string; filename?: string; truncated?: boolean; actions?: React.ReactNode; fieldDocs?: FieldDoc[] }
 type View = 'pretty' | 'raw' | 'preview' | 'visual' | 'table'
 const formats = ['Auto', 'JSON', 'XML', 'HTML', 'Text']
 const encodings = ['utf-8', 'gb2312', 'gbk', 'gb18030', 'iso-8859-1']
+const ANNOTATED_MAX_LINES = 2000
+const ANNOTATED_MAX_CHARS = 256 * 1024
 
-function formatted(text: string, format: string, mime: string): string {
+function formatted(text: string, format: string, mime: string): { text: string; json?: unknown } {
   const type = format === 'Auto' ? mime : format.toLowerCase()
   if (type.includes('json') || (format === 'Auto' && /^[\s]*[\[{]/.test(text))) {
-    try { return JSON.stringify(JSON.parse(text), null, 2) } catch { return text }
+    try {
+      const json = JSON.parse(text)
+      return { text: JSON.stringify(json, null, 2), json }
+    } catch { return { text } }
   }
   if (type.includes('xml')) {
     const doc = new DOMParser().parseFromString(text, 'application/xml')
@@ -25,13 +33,13 @@ function formatted(text: string, format: string, mime: string): string {
         const shell = new XMLSerializer().serializeToString(node.cloneNode(false)).replace(/\s*\/>$/, '>')
         return `${prefix}${shell}\n${children.map(child => serialize(child, depth + 1)).join('\n')}\n${prefix}</${node.nodeName}>`
       }
-      return serialize(doc.documentElement)
+      return { text: serialize(doc.documentElement) }
     }
   }
-  return text
+  return { text }
 }
 
-export default function DebugResponseBody({ body, mime, base64, charset, filename = 'response', truncated, actions }: Props): JSX.Element {
+export default function DebugResponseBody({ body, mime, base64, charset, filename = 'response', truncated, actions, fieldDocs }: Props): JSX.Element {
   const { message } = App.useApp()
   const [view, setView] = useState<View>('pretty')
   const [format, setFormat] = useState('Auto')
@@ -40,18 +48,22 @@ export default function DebugResponseBody({ body, mime, base64, charset, filenam
   const [searching, setSearching] = useState(false)
   const [query, setQuery] = useState('')
   const [match, setMatch] = useState(0)
-  const code = useRef<HTMLPreElement>(null)
+  const container = useRef<HTMLDivElement>(null)
   const bytes = useMemo(() => base64 ? Uint8Array.from(atob(base64), c => c.charCodeAt(0)) : undefined, [base64])
   const decoded = useMemo(() => {
     try { return bytes ? new TextDecoder(encoding).decode(bytes) : body } catch { return body }
   }, [bytes, body, encoding])
-  const text = view === 'pretty' ? formatted(decoded, format, mime) : decoded
+  const { text, json } = useMemo(() => view === 'pretty'
+    ? formatted(decoded, format, mime)
+    : { text: decoded, json: undefined }, [decoded, view, format, mime])
   const positions = useMemo(() => {
     const list: number[] = []
     if (query && searching) {
-      const source = text.toLowerCase(), needle = query.toLowerCase()
-      let start = 0, found: number
-      while ((found = source.indexOf(needle, start)) >= 0 && list.length < 5000) { list.push(found); start = found + needle.length }
+      const literal = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu')
+      for (const found of text.matchAll(literal)) {
+        list.push(found.index)
+        if (list.length === 5000) break
+      }
     }
     return list
   }, [text, query, searching])
@@ -60,26 +72,51 @@ export default function DebugResponseBody({ body, mime, base64, charset, filenam
     if (!positions.length) return
     const next = (selected + delta + positions.length) % positions.length
     setMatch(next)
-    requestAnimationFrame(() => code.current?.querySelectorAll('mark')[next]?.scrollIntoView({ block: 'nearest' }))
+    requestAnimationFrame(() => container.current?.querySelectorAll('.debug-response-code mark')[next]?.scrollIntoView({ block: 'nearest' }))
   }
-  const highlighted = (): React.ReactNode => {
-    if (!positions.length) {
-      return isJsonText(text) ? (
-        <span dangerouslySetInnerHTML={{ __html: highlightJsonHtml(text) }} />
+  const highlighted = (content: string, offset = 0, first = 0): React.ReactNode => {
+    const end = offset + content.length
+    if (first >= positions.length || positions[first] >= end) {
+      return (json !== null && typeof json === 'object') || isJsonText(content) ? (
+        <span dangerouslySetInnerHTML={{ __html: highlightJsonHtml(content) }} />
       ) : (
-        text || '(空响应体)'
+        content || '(空响应体)'
       )
     }
-    const chunks: React.ReactNode[] = []; let cursor = 0
-    positions.forEach((position, index) => {
-      chunks.push(text.slice(cursor, position), <mark key={position} className={index === selected ? 'current' : ''}>{text.slice(position, position + query.length)}</mark>)
+    const chunks: React.ReactNode[] = []
+    let cursor = 0
+    for (let index = first; index < positions.length && positions[index] < end; index++) {
+      const position = positions[index] - offset
+      chunks.push(content.slice(cursor, position), <mark key={position} className={index === selected ? 'current' : ''}>{content.slice(position, position + query.length)}</mark>)
       cursor = position + query.length
-    })
-    chunks.push(text.slice(cursor))
+    }
+    chunks.push(content.slice(cursor))
     return chunks
   }
   const previewMime = format === 'HTML' ? 'text/html' : format === 'XML' ? 'application/xml' : mime
-  return <div className="debug-response-body">
+  const annotated = useMemo(() => {
+    if (!json || typeof json !== 'object' || text.length > ANNOTATED_MAX_CHARS) return null
+    const descriptions = descriptionByPath(fieldDocs)
+    if (!descriptions.size || text.split('\n', ANNOTATED_MAX_LINES + 1).length > ANNOTATED_MAX_LINES) return null
+    const rows = buildAnnotatedJsonLines(json).map((line, index) => ({
+      index: index + 1,
+      code: '  '.repeat(line.indent) + line.text,
+      desc: line.path ? descriptions.get(joinPointer(line.path)) ?? '' : ''
+    }))
+    return rows.some(row => row.desc) ? rows : null
+  }, [json, text, fieldDocs])
+  let offset = 0, first = 0
+  const highlightedRows = annotated?.map(row => {
+    const content = highlighted(row.code, offset, first)
+    offset += row.code.length + 1
+    while (first < positions.length && positions[first] < offset) first++
+    return <tr key={row.index}>
+      <td className="debug-annot-ln">{row.index}</td>
+      <td className="debug-annot-json">{content}</td>
+      <td className="debug-annot-desc">{row.desc}</td>
+    </tr>
+  })
+  return <div ref={container} className="debug-response-body">
     <div className="resp-toolbar debug-response-toolbar">
       {([['pretty', '美化'], ['raw', '原生'], ['preview', '预览'], ['visual', '可视化'], ['table', '表格']] as const).map(([key, label]) =>
         <button key={key} className={view === key ? 'on' : ''} aria-pressed={view === key} onClick={() => setView(key)}>{label}</button>)}
@@ -105,6 +142,12 @@ export default function DebugResponseBody({ body, mime, base64, charset, filenam
       <button aria-label="关闭搜索" onClick={() => setSearching(false)}><CloseOutlined /></button>
     </div>}
     {view === 'preview' ? <PreviewView mime={previewMime} body={decoded} base64={truncated ? undefined : base64} /> : view === 'visual' || view === 'table' ? <JsonView mode={view} body={decoded} /> :
-      <pre ref={code} className={`resp-code debug-response-code${wrap ? ' wrap' : ''}`}>{highlighted()}</pre>}
+      highlightedRows ? (
+        <div className={`resp-code debug-response-code${wrap ? ' wrap' : ''}`}>
+          <table className="debug-annot"><tbody>{highlightedRows}</tbody></table>
+        </div>
+      ) : (
+        <pre className={`resp-code debug-response-code${wrap ? ' wrap' : ''}`}>{highlighted(text)}</pre>
+      )}
   </div>
 }

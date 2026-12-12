@@ -5177,6 +5177,11 @@ button {
 .debug-response-code.wrap { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
 .debug-response-code mark { background: #ffedba; color: inherit; }
 .debug-response-code mark.current { background: #f4c77a; outline: 1px solid #bf8b36; }
+.debug-annot { border-collapse: collapse; font: inherit; user-select: text; }
+.debug-annot td { vertical-align: top; }
+.debug-annot-ln { min-width: 2.6em; padding: 0 10px 0 0; text-align: right; color: var(--muted-2); user-select: none; }
+.debug-annot-json { padding: 0 24px 0 0; }
+.debug-annot-desc { padding: 0; min-width: 10em; max-width: 32em; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .debug-response-search { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
 .debug-response-search .ant-input { max-width: 300px; }
 .debug-response-search span { color: var(--muted-2); white-space: nowrap; }
