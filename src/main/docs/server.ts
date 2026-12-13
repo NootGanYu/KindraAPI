@@ -1011,17 +1011,30 @@ interface RenderApiOptions {
   lanHost?: string
 }
 
+function visibleApiUrl(target: Target, settings: DocSettings, lanHost: string): DisplayUrl {
+  const url = target.url ?? ''
+  return rewriteLoopbackHost(settings.show_request ? url : url.split(/[?#]/, 1)[0], lanHost)
+}
+
+function visibleModelWarnings(target: Target, settings: DocSettings) {
+  return modelDocumentationWarnings({
+    ...target,
+    request: settings.show_request && settings.show_body ? target.request : undefined,
+    response: settings.show_response ? target.response : undefined
+  })
+}
+
 function renderApi(
   target: Target,
   settings: DocSettings,
   options: RenderApiOptions = {}
 ): string {
   const { apiHref, warnings, variables, shareId, lanHost = '' } = options
-  const modelWarnings = modelDocumentationWarnings(target)
-  target = resolveDocumentedTarget(target)
+  const modelWarnings = visibleModelWarnings(target, settings)
+  target = resolveDocumentedTarget(target, 'share')
   // 模型展开会重新生成示例与字段说明，因此变量替换必须在其后进行。
   if (variables) target = replaceVariables(target, variables)
-  const displayUrl = rewriteLoopbackHost(target.url ?? '', lanHost)
+  const displayUrl = visibleApiUrl(target, settings, lanHost)
   const requestExample = documentedRequestExample(target, displayUrl.url)
   // 只替换文档展示地址；分享代理仍按接口定义的原始 URL 执行。
   const requestNote = displayUrl.replaced
@@ -1843,7 +1856,7 @@ function buildMarkdown(
 
   const apis = view.targets.filter((target) => target.target_type === 'api')
   for (const stored of apis) {
-    let api = resolveDocumentedTarget(stored)
+    let api = resolveDocumentedTarget(stored, 'share')
     if (view.environment) api = replaceVariables(api, view.environment.vars)
     const method = methodText(api.method)
     lines.push(`## ${method} ${api.name}`, '')
@@ -1854,15 +1867,15 @@ function buildMarkdown(
         ''
       )
     }
-    const displayUrl = rewriteLoopbackHost(api.url ?? '', lanHost)
+    const displayUrl = visibleApiUrl(api, settings, lanHost)
     lines.push('```http')
-    lines.push(documentedRequestExample(api, displayUrl.url))
+    lines.push(settings.show_request ? documentedRequestExample(api, displayUrl.url) : `${method} ${displayUrl.url}`)
     lines.push('```', '')
     if (displayUrl.replaced) lines.push(`> 示例地址已替换为分享者内网地址（${lanHost}）。`, '')
     else if (displayUrl.loopback) lines.push('> 未识别到可分享的内网地址，示例保持原样。', '')
     const descriptionText = descriptionToMarkdown(api.description ?? '')
     if (descriptionText) lines.push(descriptionText, '')
-    for (const warning of modelDocumentationWarnings(stored)) lines.push(`> 模型定义待修复，相关字段可能不完整：${mdCell(warning.message)}`, '')
+    for (const warning of visibleModelWarnings(stored, settings)) lines.push(`> 模型定义待修复，相关字段可能不完整：${mdCell(warning.message)}`, '')
 
     const request = api.request
     if (settings.show_request) {
@@ -1996,7 +2009,8 @@ function schemaForExample(value: unknown): Record<string, unknown> {
 }
 
 function urlToOpenApiPath(raw?: string): string {
-  let value = (raw ?? '').trim()
+  // 相对地址不会经过 URL.pathname，查询参数也只能出现在 parameters 中。
+  let value = (raw ?? '').trim().split(/[?#]/, 1)[0]
   if (!value) return '/'
   if (/^https?:\/\//i.test(value)) {
     try {
@@ -2036,7 +2050,7 @@ function buildOpenApi30(
   const servers = new Set<string>()
 
   for (const stored of apis) {
-    let api = resolveDocumentedTarget(stored)
+    let api = resolveDocumentedTarget(stored, 'share')
     if (view.environment) api = replaceVariables(api, view.environment.vars)
     const method = (api.method || 'GET').toLowerCase()
     if (!['get', 'post', 'put', 'patch', 'delete', 'head', 'options'].includes(method)) continue

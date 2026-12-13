@@ -153,6 +153,8 @@ npx electron-builder --win nsis zip --x64
 
 字段文档同步用于应用内查看、在线分享、离线 HTML、Markdown 和 OpenAPI。OpenAPI 用 `x-enum-descriptions` 保存枚举含义，用 `x-kindra-rules` 保留未说明状态；其他工具可能忽略扩展字段。
 
+分享和导出会跳过编辑器标记为「孤立」的字段说明。需要保留时，可在设计页重新映射字段。显式添加的仅文档字段和 Schema 规则仍可展示。关闭请求展示后，分享内容保留接口路径，省略查询参数。隐藏请求体或响应时，对应的模型警告也会隐藏。
+
 运行 `npm run test:documentation` 验证 stdio MCP 编写及文档导出流程；测试使用隔离的临时数据目录。
 
 运行 `npm run test:client-sync` 验证外部变更同步、冲突保护与标签刷新；测试同样使用隔离的临时数据目录。

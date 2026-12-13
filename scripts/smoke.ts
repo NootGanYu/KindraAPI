@@ -432,6 +432,18 @@ async function main(): Promise<void> {
       { pointer: '/removed', type: 'string', description: '已删除字段' }
     ]
   }
+  createOrder.response = {
+    example: [{
+      example_id: 'order_created',
+      raw: '{"ok":true}',
+      expect: { code: 200, schema: { properties: { next: { type: 'string', description: '后续操作' } } } },
+      field_docs: [
+        { pointer: '/ok', description: '下单结果' },
+        { pointer: '/note', type: 'string', description: '下单提示', doc_only: true },
+        { pointer: '/retired', type: 'string', description: '旧响应说明', example: '旧响应示例值' }
+      ]
+    }]
+  }
   saveTarget(project.project_id, createOrder)
 
   // Cases · JSONPath 子集与断言求值
@@ -1286,6 +1298,13 @@ async function main(): Promise<void> {
   )
   assert(docHtml.includes('user.name') && docHtml.includes('tags[]'), 'doc html uses readable paths')
   assert(!docHtml.includes('已删除字段'), 'doc html excludes orphan field docs')
+  const offlineOrder = await fetch(`${docBase}/share/${publicShare.share_id}/a/${createOrder.target_id}/download?format=html`)
+  assert(offlineOrder.ok, 'order offline HTML available')
+  for (const html of [docHtml, await offlineOrder.text()]) {
+    assert(!/已删除字段|旧响应说明|旧响应示例值|&quot;(removed|retired)&quot;/.test(html), 'share omits stale fields and values')
+    assert(['备注（可选）', '下单结果', '下单提示', '后续操作'].every(text => html.includes(text)), 'share keeps raw, doc-only and schema fields')
+  }
+  assert(getTarget(project.project_id, createOrder.target_id)?.request?.body.field_docs?.some(doc => doc.pointer === '/removed'), 'sharing preserves orphan metadata for remapping')
 
   const md = await fetch(`${docBase}/share/${publicShare.share_id}/download?format=md`)
   assert(md.status === 200, 'doc markdown 200')
@@ -1296,6 +1315,7 @@ async function main(): Promise<void> {
     'doc markdown contains field docs'
   )
   assert(!mdText.includes('已删除字段'), 'doc markdown excludes orphan field docs')
+  assert(!mdText.includes('旧响应说明') && mdText.includes('下单提示'), 'markdown distinguishes orphan and doc-only response fields')
 
   const openapiResponse = await fetch(
     `${docBase}/share/${publicShare.share_id}/download?format=openapi`
@@ -1338,6 +1358,8 @@ async function main(): Promise<void> {
     'openapi required only applies within the containing object'
   )
   assert(!bodySchema?.properties?.removed, 'openapi excludes orphan field docs')
+  const createdResponse = (spec.paths?.['/orders/create'] as any)?.post?.responses?.['200']?.content?.['application/json']
+  assert(createdResponse?.schema?.properties?.note && createdResponse.schema.properties.next && !createdResponse.schema.properties.retired, 'openapi exports only active response rules')
   assert(bodySchema?.properties?.tags?.items?.type === 'string', 'openapi array items')
 
   const customAncestor = createTargetInProject(project.project_id, '0', 'folder')
@@ -1351,7 +1373,7 @@ async function main(): Promise<void> {
     name: 'custom 文档',
     scope: 'custom',
     target_ids: [customLeaf.target_id],
-    settings: createDocSettings()
+    settings: createDocSettings({ openapi: false })
   })
   const customPage = produceShareContent(customShare, {
     type: 'page',
@@ -1509,17 +1531,20 @@ async function main(): Promise<void> {
   if (emptyModelPage.kind !== 'success') throw new Error('empty fallback page unavailable')
   const emptyModelHtml = emptyModelPage.bytes.toString('utf8')
   assert(
-    emptyModelHtml.includes('模型警告') && emptyModelHtml.includes('（空响应体）'),
+    emptyModelHtml.includes('模型警告') &&
+      emptyModelHtml.includes('使用空示例') &&
+      emptyModelHtml.includes('暂未提供响应体示例') &&
+      !emptyModelHtml.includes('&quot;id&quot;: 7'),
     'missing model without old raw uses empty example and warning'
   )
 
   refTarget.request!.body = {
     ...refTarget.request!.body,
     model_id: cycleA.model_id,
-    raw: '{"fallback":"cycle"}'
+    raw: '{"cycleFallbackValue":"cycle"}'
   }
   refTarget.response!.example![0].expect!.model_id = cycleA.model_id
-  refTarget.response!.example![0].raw = '{"fallback":"cycle"}'
+  refTarget.response!.example![0].raw = '{"cycleFallbackValue":"cycle"}'
   saveTarget(pid, refTarget)
   const cycleModelPage = produceShareContent(modelShare, {
     type: 'page',
@@ -1529,7 +1554,7 @@ async function main(): Promise<void> {
   if (cycleModelPage.kind !== 'success') throw new Error('cycle fallback page unavailable')
   const cycleModelHtml = cycleModelPage.bytes.toString('utf8')
   assert(
-    cycleModelHtml.includes('fallback') && cycleModelHtml.includes('模型警告'),
+    cycleModelHtml.includes('cycleFallbackValue') && cycleModelHtml.includes('模型警告'),
     'cycle keeps old raw and shows warning'
   )
   const modelContractShare = createDocShare(pid, {
@@ -1546,7 +1571,7 @@ async function main(): Promise<void> {
   if (modelMarkdownResult.kind !== 'success') throw new Error('model markdown unavailable')
   const modelMd = modelMarkdownResult.bytes.toString('utf8')
   assert(
-    modelMd.includes('模型警告') && modelMd.includes('fallback'),
+    modelMd.includes('模型警告') && modelMd.includes('cycleFallbackValue'),
     'markdown includes model warning and fallback'
   )
   const modelOpenApiResult = produceShareContent(modelContractShare, {
@@ -1560,7 +1585,7 @@ async function main(): Promise<void> {
   assert(
     modelOperation.description.includes('模型警告') &&
       modelOperation.responses['200'].description.includes('模型警告') &&
-      modelOperation.requestBody.content['application/json'].example.fallback === 'cycle',
+      modelOperation.requestBody.content['application/json'].example.cycleFallbackValue === 'cycle',
     'openapi writes warnings to descriptions and keeps fallback example'
   )
   const hiddenModelContractShare = createDocShare(pid, {
@@ -1584,7 +1609,7 @@ async function main(): Promise<void> {
   const hiddenModelOpenApiText = hiddenModelOpenApiResult.bytes.toString('utf8')
   assert(
     !hiddenModelOpenApiText.includes('模型警告') &&
-      !hiddenModelOpenApiText.includes('fallback'),
+      !hiddenModelOpenApiText.includes('cycleFallbackValue'),
     'openapi hides warnings associated with hidden content'
   )
   const hiddenModelShare = createDocShare(pid, {
@@ -1602,15 +1627,26 @@ async function main(): Promise<void> {
   const hiddenModelHtml = hiddenModelPage.bytes.toString('utf8')
   assert(
     !hiddenModelHtml.includes('模型警告') &&
+      !hiddenModelHtml.includes('模型定义待修复') &&
       !hiddenModelHtml.includes('检测到模型循环引用') &&
-      !hiddenModelHtml.includes('fallback'),
+      !hiddenModelHtml.includes('cycleFallbackValue'),
     'hidden model content and warnings stay hidden'
+  )
+
+  const hiddenModelMd = produceShareContent(hiddenModelShare, {
+    type: 'markdown',
+    selection: { type: 'share' }
+  })
+  assert(
+    hiddenModelMd.kind === 'success' &&
+      !/模型定义待修复|模型警告|检测到模型循环引用|cycleFallbackValue/.test(hiddenModelMd.bytes.toString('utf8')),
+    'markdown hides warnings and examples for hidden models'
   )
 
   const visibilityApi = createTargetInProject(pid, '0', 'api')
   visibilityApi.name = '可见性接口'
   visibilityApi.method = 'POST'
-  visibilityApi.url = '/visibility'
+  visibilityApi.url = '/visibility?query_visible=INLINE_QUERY_VALUE'
   visibilityApi.description = '<p><img src="https://example.test/remote.png"></p>'
   visibilityApi.request!.restful.parameter = [
     createParam({ key: 'path_visible', value: 'path' })
@@ -1765,8 +1801,16 @@ async function main(): Promise<void> {
   assert(hiddenMarkdownResult.kind === 'success', 'hidden markdown produced')
   if (hiddenMarkdownResult.kind !== 'success') throw new Error('hidden markdown unavailable')
   const hiddenMd = hiddenMarkdownResult.bytes.toString('utf8')
+  const hiddenPage = produceShareContent(hiddenShare, {
+    type: 'page',
+    selection: { type: 'share' }
+  })
+  if (hiddenPage.kind !== 'success') throw new Error('hidden page unavailable')
+  const hiddenHtml = hiddenPage.bytes.toString('utf8')
+  assert(hiddenMd.includes('POST /visibility') && hiddenHtml.includes('/visibility'), 'hidden request keeps the endpoint path')
   for (const marker of [
     'query_visible',
+    'INLINE_QUERY_VALUE',
     'body_visible',
     'response_visible',
     'SNAPSHOT_HEADER_VISIBLE',
@@ -1775,6 +1819,7 @@ async function main(): Promise<void> {
     'SCRIPT_VISIBLE'
   ]) {
     assert(!hiddenMd.includes(marker), `parent switches hide markdown content: ${marker}`)
+    assert(!hiddenHtml.includes(marker), `parent switches hide HTML content: ${marker}`)
   }
   const hiddenOpenApiResult = produceShareContent(hiddenShare, {
     type: 'openapi',
@@ -1782,7 +1827,9 @@ async function main(): Promise<void> {
   })
   assert(hiddenOpenApiResult.kind === 'success', 'hidden openapi produced')
   if (hiddenOpenApiResult.kind !== 'success') throw new Error('hidden openapi unavailable')
-  const hiddenOperation = JSON.parse(hiddenOpenApiResult.bytes.toString('utf8')).paths[
+  const hiddenSpec = hiddenOpenApiResult.bytes.toString('utf8')
+  assert(!/INLINE_QUERY_VALUE|query_visible/.test(hiddenSpec), 'hidden query values and names stay out of OpenAPI paths')
+  const hiddenOperation = JSON.parse(hiddenSpec).paths[
     '/visibility'
   ].post
   assert(
