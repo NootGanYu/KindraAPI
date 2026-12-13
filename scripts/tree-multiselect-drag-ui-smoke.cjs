@@ -9,6 +9,8 @@ const os = require('node:os')
 const path = require('node:path')
 const { _electron } = require('playwright-core')
 
+// macOS 上 Control 单击会触发上下文菜单。
+const toggleModifier = process.platform === 'darwin' ? 'Meta' : 'Control'
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'kindra-tree-drag-'))
 const shotDir = process.env.KINDRA_SHOT_DIR || path.join(__dirname, '.ui-artifacts', 'tree-multiselect-drag')
 let app = null
@@ -185,11 +187,13 @@ async function dispatchDrag(type, name, ratio = 0.5, relatedTarget = null) {
 
 async function dragOver(name, ratio) {
   await dispatchDrag('dragenter', name, ratio)
-  await dispatchDrag('dragover', name, ratio)
+  await dragMove(name, ratio)
 }
 
 async function dragMove(name, ratio) {
   await dispatchDrag('dragover', name, ratio)
+  // 合成事件返回时 React 可能还未提交新落点，等下一次绘制再检查提示或释放拖动。
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
 }
 
 async function dragDrop(name, ratio, sourceName) {
@@ -233,16 +237,16 @@ async function main() {
   assert.equal(await page.locator('.filetab.active .tab-name').textContent(), '根接口 A')
   assert.deepEqual(await selectedNames(), ['根接口 A'])
 
-  log('STEP Ctrl 单击增减选中')
-  await row('根接口 B').click({ modifiers: ['Control'] })
+  log('STEP 多选键单击增减选中')
+  await row('根接口 B').click({ modifiers: [toggleModifier] })
   assert.deepEqual((await selectedNames()).sort(), ['根接口 A', '根接口 B'].sort())
-  await row('根接口 B').click({ modifiers: ['Control'] })
-  assert.deepEqual(await selectedNames(), ['根接口 A'], 'Ctrl 再次单击应取消选中')
-  await row('根接口 B').click({ modifiers: ['Control'] })
+  await row('根接口 B').click({ modifiers: [toggleModifier] })
+  assert.deepEqual(await selectedNames(), ['根接口 A'], '多选键再次单击应取消选中')
+  await row('根接口 B').click({ modifiers: [toggleModifier] })
   assert.equal(
     await page.locator('.filetab.active .tab-name').textContent(),
     '根接口 A',
-    'Ctrl 单击不应切换当前打开的接口'
+    '多选键单击不应切换当前打开的接口'
   )
   await shot('01-ctrl-multi-select')
 
@@ -470,7 +474,7 @@ async function main() {
   log('STEP 过滤隐藏的选中项不参与移动')
   await toggleFolder('目标目录', true)
   await row('目标接口 1').click()
-  await row('空目录').click({ modifiers: ['Control'] })
+  await row('空目录').click({ modifiers: [toggleModifier] })
   assert.deepEqual((await selectedNames()).sort(), ['目标接口 1', '空目录'].sort())
   await setFilter('仅目录')
   await waitForRow('目标接口 1', false)
@@ -502,8 +506,8 @@ async function main() {
   const draggableCount = await page.locator('.ant-tree-treenode[draggable="true"]').count()
   assert.equal(draggableCount, 0, '搜索态不应允许拖动')
   await row('根接口 A').click()
-  await row('根接口 B').click({ modifiers: ['Control'] })
-  assert.equal((await selectedNames()).length, 1, '搜索态 Ctrl 单击不应多选')
+  await row('根接口 B').click({ modifiers: [toggleModifier] })
+  assert.equal((await selectedNames()).length, 1, '搜索态 多选键单击不应多选')
   await page.waitForFunction(
     () => document.querySelector('.filetab.active .tab-name')?.textContent === '根接口 B'
   )
