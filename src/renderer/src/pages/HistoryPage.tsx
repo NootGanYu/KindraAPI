@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { App as AntApp, Button, Drawer, Input, Space, Table, Tag, Tooltip } from 'antd'
 import { ClearOutlined, DeleteOutlined, ExportOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
-import type { SendRecord, SendRecordSummary } from '@shared/types'
+import type { ResponseExample, SendRecord, SendRecordSummary } from '@shared/types'
 import { useApp } from '../store'
 import ResponsePanel from '../components/ResponsePanel'
 
@@ -13,7 +13,8 @@ export default function HistoryPage(): JSX.Element {
   const openTarget = useApp((s) => s.openTarget)
   const [records, setRecords] = useState<SendRecordSummary[]>([])
   const [keyword, setKeyword] = useState('')
-  const [detail, setDetail] = useState<SendRecord | null>(null)
+  const [detail, setDetail] = useState<{ record: SendRecord; examples?: ResponseExample[] } | null>(null)
+  const detailRequest = useRef(0)
   const [loading, setLoading] = useState(false)
 
   const load = useCallback(async (): Promise<void> => {
@@ -32,11 +33,31 @@ export default function HistoryPage(): JSX.Element {
     void load()
   }, [load])
 
+  useEffect(() => {
+    detailRequest.current++
+    setDetail(null)
+  }, [project?.project_id])
+
   const openDetail = async (recordId: string): Promise<void> => {
     if (!project) return
+    const request = ++detailRequest.current
     const result = await window.api.history.get(project.project_id, recordId)
-    if (result.ok && result.data) setDetail(result.data)
-    else if (!result.ok) message.error(result.error)
+    if (request !== detailRequest.current) return
+    if (!result.ok) {
+      message.error(result.error)
+      return
+    }
+    const record = result.data
+    if (!record) return
+    setDetail({ record })
+
+    // 历史记录只保存实际响应。接口删除或设计读取失败时，仍可查看原文。
+    const code = record.response?.code
+    if (!record.target_id || code == null) return
+    const target = await window.api.targets.get(project.project_id, record.target_id).catch(() => null)
+    if (request !== detailRequest.current || !target?.ok) return
+    const examples = target.data?.response?.example?.filter(item => String(item.expect?.code ?? 200) === String(code))
+    if (examples?.length) setDetail({ record, examples })
   }
 
   const removeRecord = (recordId: string): void => {
@@ -184,11 +205,14 @@ export default function HistoryPage(): JSX.Element {
       <Drawer
         width="72%"
         open={Boolean(detail)}
-        onClose={() => setDetail(null)}
-        title={detail ? `${detail.method} ${detail.target_name}` : '发送详情'}
+        onClose={() => {
+          detailRequest.current++
+          setDetail(null)
+        }}
+        title={detail ? `${detail.record.method} ${detail.record.target_name}` : '发送详情'}
         destroyOnClose
       >
-        {detail ? <ResponsePanel record={detail} /> : null}
+        {detail ? <ResponsePanel key={detail.record.record_id} record={detail.record} examples={detail.examples} /> : null}
       </Drawer>
     </div>
   )

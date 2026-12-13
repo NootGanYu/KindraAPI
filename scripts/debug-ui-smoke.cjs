@@ -20,9 +20,10 @@ async function main() {
   let body='';for await(const chunk of req)body+=chunk
   requests.push({url:req.url,headers:req.headers,body})
   if(req.url==='/delay'){const timer=setTimeout(()=>res.end('late'),8000);res.on('close',()=>clearTimeout(timer));return}
-  res.writeHead(200,{'Content-Type':'application/json','Set-Cookie':'fixture=yes; Path=/echo; HttpOnly; Secure; SameSite=Lax'})
+  const status=req.url==='/invalid'?400:req.url==='/missing'?404:200
+  res.writeHead(status,{'Content-Type':'application/json','Set-Cookie':'fixture=yes; Path=/echo; HttpOnly; Secure; SameSite=Lax'})
   if(req.url==='/annotated')body='İ'
-  res.end(JSON.stringify({ok:true,url:req.url,headers:req.headers,body,items:[{name:'Ada'},{name:'Grace'}]}))
+  res.end(JSON.stringify({ok:status===200,url:req.url,headers:req.headers,body,items:[{name:'Ada'},{name:'Grace'}]}))
  })
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
  const base=`http://127.0.0.1:${server.address().port}`
@@ -39,6 +40,13 @@ async function main() {
  await page.locator('.mode-row .segmented').getByText('调试',{exact:true}).click()
  const url=page.locator('.url-input input')
  await url.fill(`${base}/users/{id}?tag=a&tag=b`);await tab('Header')
+ const inherited=page.locator('.inherited-params-toggle')
+ assert.equal(await inherited.getAttribute('aria-expanded'),'false','调试页公共参数默认收起')
+ await inherited.click()
+ assert(await page.locator('.inherited-param-row').count()>0)
+ await tab('Query');await tab('Header')
+ assert.equal(await inherited.getAttribute('aria-expanded'),'false','切换参数页不沿用前一页的展开状态')
+ assert.equal(await page.locator('.inherited-param-row').count(),0)
  const header=page.locator('.request-pane .design-param-row').filter({has:page.getByRole('textbox',{name:'参数值 Content-Type',exact:true})})
  await header.getByRole('checkbox').uncheck()
  assert.equal(await page.locator('.request-pane .design-param-head').innerText(),'参数名\n参数值\n描述')
@@ -145,27 +153,168 @@ async function main() {
  assert(await page.locator('.design-param-table.is-formdata').count())
  assert.deepEqual(errors,[])
  console.log('PASS Body直接编辑与美化、精简工具栏、窄分屏模式下拉、无渲染错误')
- await page.evaluate(async ({projectId,base})=>{
+ const savedBody='{"ok":true,"items":[{"name":"Ada"},{"name":"Grace"}],"extra":42,"code":200}'
+ await page.evaluate(async ({projectId,base,savedBody})=>{
    const target=(await window.api.targets.create(projectId,'0','api')).data
    target.name='注解验收接口';target.url=`${base}/annotated`
-   target.response={example:[{example_id:'annotated',raw:'{}',
-     expect:{code:200,is_default:1,content_type:'application/json',schema:{properties:{ok:{description:'成功标志'}}}},
-     field_docs:[{pointer:'/items/*/name',description:'姓名 <name>'}]}]}
+   target.response={example:[{example_id:'annotated',raw:savedBody,
+     expect:{name:'成功示例',code:200,is_default:1,content_type:'application/json',schema:{properties:{ok:{description:'成功标志'}}}},
+     field_docs:[{pointer:'/items/*/name',description:'姓名 <name>'}]},
+     {example_id:'failed',raw:'{"ok":false,"code":400}',expect:{name:'失败示例',code:'400',content_type:'application/json'},
+       field_docs:[{pointer:'/ok',description:'失败标志'}]},
+     {example_id:'plain',raw:'{"code":500,"data":{"code":500},"count":500}',expect:{name:'无说明示例',code:500,content_type:'application/json'}},
+     {example_id:'long',raw:JSON.stringify({text:'abc123'.repeat(25),tail:42}),
+       expect:{name:'长文本',code:201,content_type:'application/json'},
+       field_docs:[{pointer:'/text',description:'一段很长的说明'.repeat(12)},{pointer:'/tail',description:'下一字段'}]}]}
    const saved=await window.api.targets.save(projectId,target)
    if(!saved.ok)throw Error(saved.error)
- },{projectId,base})
+   const single=(await window.api.targets.create(projectId,'0','api')).data
+   single.name='单示例验收';single.url=target.url
+   single.response={example:[{...target.response.example[0],expect:{...target.response.example[0].expect,name:'实时响应',content_type:'application/json;charset=utf-8'}}]}
+   if(!(await window.api.targets.save(projectId,single)).ok)throw Error('未能保存单示例接口')
+ },{projectId,base,savedBody})
  await page.reload();await page.waitForSelector('.app-shell');await page.locator('.rail-btn').filter({hasText:'APIs'}).click()
+ await page.locator('.tree-node-name').getByText('单示例验收',{exact:true}).click()
+ await page.locator('.mode-row .segmented').getByText('调试',{exact:true}).click()
+ await page.locator('.split-toggle').click()
+ await tab('Header')
+ await responseTab('响应示例')
+ const summary=page.locator('.resp-debug-head .resp-example-summary')
+ assert.equal(await summary.textContent(),'200实时响应application/json;charset=utf-8')
+ assert.equal(await page.locator('.resp-expect-tabs,.resp-filled .resp-meta,.annot-split .annot-head').count(),0)
+ assert.equal(await page.getByRole('button',{name:'切换响应示例'}).count(),0)
+ assert.equal(await summary.locator('.response-ok').textContent(),'200')
+ assert.equal(await page.locator('.debug-response-code .response-ok').textContent(),'200')
+ const head=await summary.boundingBox(),tabs=await page.locator('.resp-tabs').boundingBox()
+ assert(head.x>=tabs.x+tabs.width-1 && Math.abs(head.y+head.height/2-tabs.y-tabs.height/2)<2)
+ await page.screenshot({path:path.join(artifacts,'single-example.png')})
+ await page.locator('.split-toggle').click()
  await page.locator('.tree-node-name').getByText('注解验收接口',{exact:true}).click()
- await page.locator('.mode-row .segmented').getByText('调试',{exact:true}).click();await send();await responseTab('实时响应')
+ await page.locator('.mode-row .segmented').getByText('调试',{exact:true}).click();await responseTab('响应示例')
  const rows=page.locator('.debug-annot tr')
+ async function chooseExample(name){
+   await page.getByRole('button',{name:'切换响应示例'}).click()
+   await page.getByRole('menuitem').filter({hasText:name}).click()
+   await until(async()=>await summary.locator('.resp-example-name').textContent()===name)
+ }
+ const descriptions=key=>rows.filter({hasText:JSON.stringify(key)}).locator('.debug-annot-desc').allTextContents()
+ assert.deepEqual(await descriptions('ok'),['成功标志'],'未发送请求时也应显示已保存示例的说明')
+ assert.deepEqual(await descriptions('items'),[''])
+ assert.deepEqual(await descriptions('name'),['姓名 <name>','姓名 <name>'])
+ assert.deepEqual(await descriptions('extra'),[''])
+ await page.screenshot({path:path.join(artifacts,'saved-response.png')})
+ const divider=page.getByRole('separator',{name:'调整 JSON 和字段说明宽度'})
+ const firstDesc=rows.locator('.debug-annot-desc').first()
+ const boundary=async()=> (await firstDesc.boundingBox()).x
+ const start=await boundary()
+ async function dragDivider(delta){
+   const box=await divider.boundingBox()
+   const x=box.x+box.width/2,y=box.y+12
+   assert(Math.abs(x-await boundary())<2,'分隔线应与两列边界对齐')
+   await page.mouse.move(x,y);await page.mouse.down()
+   await page.mouse.move(x+delta,y,{steps:5});await page.mouse.up()
+ }
+ await dragDivider(42)
+ assert(await boundary()>start+30,'向右拖动扩大 JSON 栏')
+ await dragDivider(-84)
+ assert(await boundary()<start-30,'向左拖动扩大说明栏')
+ await divider.press('Enter')
+ assert(Math.abs(await boundary()-start)<2,'恢复默认分栏宽度')
+ const copyJson=page.getByRole('button',{name:'复制 JSON',exact:true})
+ const copyDesc=page.getByRole('button',{name:'复制字段说明',exact:true})
+ const copyBody=page.getByRole('button',{name:'复制响应体',exact:true})
+ assert.equal(await copyBody.count(),0,'双栏示例不重复显示复制响应体')
+ const checkIcons=async()=>{
+   const box=await page.locator('.annot-split').boundingBox(),split=await boundary()
+   for(const [icon,right] of [[copyJson,split],[copyDesc,box.x+box.width]]){
+     const pos=await icon.boundingBox()
+     assert(pos.y-box.y<5 && right-pos.x-pos.width>=0 && right-pos.x-pos.width<=10)
+     assert.equal(await icon.textContent(),'')
+   }
+ }
+ await checkIcons()
+ await dragDivider(-35);await checkIcons();await divider.press('Enter')
+ for(const [icon,label] of [[copyJson,'复制 JSON'],[copyDesc,'复制字段说明']]){
+   await icon.hover()
+   await page.getByRole('tooltip',{name:label,exact:true}).waitFor({timeout:3000})
+ }
+ await page.screenshot({path:path.join(artifacts,'copy-tooltip.png'),animations:'disabled'})
+ await copyJson.click()
+ await until(async()=>await app.evaluate(()=>globalThis.__debugCopied)===JSON.stringify(JSON.parse(savedBody),null,2))
+ await page.locator('[data-column=json].copied').waitFor()
+ await copyDesc.click()
+ await until(async()=>await app.evaluate(()=>globalThis.__debugCopied)==='成功标志\n姓名 <name>\n姓名 <name>')
+ await page.locator('[data-column=desc].copied').waitFor()
+ assert.equal(await page.locator('.ant-message-notice').filter({hasText:'已复制'}).count(),0)
+ const copyRange=async selector=>page.locator('.debug-annot').evaluate((table,selector)=>{
+   const cells=[...table.querySelectorAll(selector)].filter(el=>el.textContent)
+   const range=document.createRange()
+   range.setStart(cells[0],0);range.setEnd(cells.at(-1),cells.at(-1).childNodes.length)
+   const selection=window.getSelection()
+   selection.removeAllRanges();selection.addRange(range)
+   const data=new DataTransfer()
+   cells[0].dispatchEvent(new ClipboardEvent('copy',{bubbles:true,cancelable:true,clipboardData:data}))
+   selection.removeAllRanges()
+   return data.getData('text/plain')
+ },selector)
+ assert.equal(await copyRange('.debug-annot-json'),JSON.stringify(JSON.parse(savedBody),null,2))
+ assert.equal(await copyRange('.debug-annot-desc'),'成功标志\n姓名 <name>\n姓名 <name>')
+ // 真实鼠标拖选，并用隔离的 ClipboardEvent 读取结果，不改系统剪贴板。
+ async function dragCopy(selector,from,to){
+   const cells=rows.locator(selector)
+   const a=await cells.nth(from).boundingBox(),b=await cells.nth(to).boundingBox()
+   await page.mouse.move(a.x+(selector.endsWith('desc')?13:1),a.y+8)
+   await page.mouse.down()
+   await page.mouse.move(b.x+b.width-15,b.y+8,{steps:10})
+   await page.mouse.up()
+   return page.evaluate(()=>{
+     const data=new DataTransfer()
+     document.dispatchEvent(new ClipboardEvent('copy',{cancelable:true,clipboardData:data}))
+     return data.getData('text/plain')
+   })
+ }
+ assert.equal(await dragCopy('.debug-annot-json',1,2),'  "ok": true,\n  "items": [')
+ assert.equal(await dragCopy('.debug-annot-desc',1,4),'成功标志\n姓名 <name>')
+ console.log('PASS 两侧拖动、宽度恢复、两栏按钮与跨行选择分开复制')
+ await page.locator('.debug-response-toolbar').getByRole('button',{name:'原生',exact:true}).click()
+ await copyBody.click()
+ await until(async()=>await app.evaluate(()=>globalThis.__debugCopied)===savedBody)
+ assert.equal(await page.locator('pre.debug-response-code').textContent(),savedBody)
+ await chooseExample('失败示例')
+ assert.deepEqual(await descriptions('ok'),['失败标志'])
+ assert.equal(await summary.locator('.response-error').textContent(),'400')
+ assert.equal(await rows.locator('.response-error').textContent(),'400')
+ assert.equal(await rows.locator('.response-error').evaluate(el=>getComputedStyle(el).color),'rgb(194, 60, 50)')
+ await page.locator('.ant-dropdown:visible').last().waitFor({state:'hidden'})
+ await page.locator('.ant-message-notice').last().waitFor({state:'hidden'})
+ await page.screenshot({path:path.join(artifacts,'failed-example.png')})
+ await chooseExample('无说明示例')
+ assert.equal(await summary.locator('.response-error').textContent(),'500')
+ assert.deepEqual(await page.locator('pre.debug-response-code .response-error').allTextContents(),['500'],'嵌套 code 和普通数字不作为状态码')
+ assert.equal(await page.locator('pre.debug-response-code').count(),1,'无说明的示例不沿用其他示例的注解')
+ await chooseExample('长文本')
+ for(const step of [50,-100]){
+   await dragDivider(step)
+   assert(await rows.nth(1).evaluate(tr=>[...tr.cells].every(cell=>cell.scrollWidth<=cell.clientWidth+1)),'长 JSON 与说明不能越界')
+   const tail=rows.nth(2)
+   assert.equal((await tail.locator('.debug-annot-json').boundingBox()).y,(await tail.locator('.debug-annot-desc').boundingBox()).y)
+ }
+ await page.screenshot({path:path.join(artifacts,'long-response.png')})
+ await chooseExample('成功示例')
+ console.log('PASS 已保存响应示例逐行注解、原生视图、原文复制及示例切换')
+ await send();await responseTab('实时响应')
+ assert.equal(await copyBody.count(),0,'实时响应已有分栏复制按钮')
  assert.deepEqual(await rows.filter({hasText:'"name"'}).locator('.debug-annot-desc').allTextContents(),['姓名 <name>','姓名 <name>'])
  assert.equal(await rows.filter({hasText:'"ok"'}).locator('.debug-annot-desc').textContent(),'成功标志')
  assert.equal(await rows.filter({hasText:'"url"'}).locator('.debug-annot-desc').textContent(),'')
  assert.equal(await rows.locator('.debug-annot-desc').first().evaluate(el=>getComputedStyle(el).userSelect),'text')
+ assert.equal(await rows.locator('.debug-annot-json').first().evaluate(el=>getComputedStyle(el).whiteSpace),'pre-wrap')
+ await page.getByRole('button',{name:'换行展示',exact:true}).click()
+ assert.equal(await rows.locator('.debug-annot-json').first().evaluate(el=>getComputedStyle(el).whiteSpace),'pre')
  await page.getByRole('button',{name:'换行展示',exact:true}).click()
  assert.equal(await rows.locator('.debug-annot-json').first().evaluate(el=>getComputedStyle(el).whiteSpace),'pre-wrap')
  const code=page.locator('.debug-response-code')
- await page.addStyleTag({content:'.debug-response-code { max-height: 100px; }'})
+ await page.addStyleTag({content:'.response-pane .debug-response-code { max-height: 100px; }'})
  await page.getByRole('button',{name:'搜索响应',exact:true}).click()
  await page.getByRole('textbox',{name:'搜索响应内容'}).fill('"name"')
  await page.getByRole('button',{name:'下一个匹配'}).click()
@@ -179,6 +328,47 @@ async function main() {
  assert.equal(await page.locator('pre.debug-response-code').count(),1)
  assert.deepEqual(errors,[])
  console.log('PASS #16 实时响应合并字段说明、通配数组、未维护字段、选择、换行与格式切换')
+ await url.fill(`${base}/invalid`);await send()
+ assert.equal(await page.locator('.debug-http-code.response-error').textContent(),'400')
+ await responseTab('响应示例')
+ assert.equal(await summary.locator('.response-ok').textContent(),'200','示例不显示上次请求的状态')
+ await responseTab('实时响应')
+ await url.fill(`${base}/missing`);await send()
+ await page.locator('.rail-btn').filter({hasText:'最近'}).click()
+ const drawer=page.locator('.ant-drawer').filter({has:page.locator('.resp')})
+ async function openHistory(route){
+   await page.getByText(base+route,{exact:true}).click()
+   await drawer.locator('.resp-meta').waitFor()
+ }
+ async function closeHistory(){
+   await drawer.locator('.ant-drawer-close').click()
+   await drawer.waitFor({state:'hidden'})
+ }
+ await openHistory('/annotated')
+ await until(async()=>await rows.count()>0)
+ assert.equal(await copyBody.count(),0,'发送历史已有分栏复制按钮')
+ assert.deepEqual(await descriptions('ok'),['成功标志'],'发送记录应按状态码显示当前设计说明')
+ assert.deepEqual(await descriptions('name'),['姓名 <name>','姓名 <name>'])
+ assert((await drawer.locator('.debug-annot').innerText()).includes('/annotated'),'保留发送时的真实响应')
+ assert.equal(await drawer.getByRole('button',{name:'保存为响应示例'}).count(),0)
+ await page.locator('.ant-message-notice').last().waitFor({state:'hidden'})
+ await page.screenshot({path:path.join(artifacts,'history-response.png')})
+ await responseTab('响应示例')
+ assert.deepEqual(await descriptions('ok'),['成功标志'])
+ assert.deepEqual(await descriptions('extra'),[''],'切换示例时展示保存的示例原文')
+ await responseTab('实时响应')
+ assert.deepEqual(await descriptions('url'),[''],'切回后仍是历史记录的响应原文')
+ await closeHistory()
+ await openHistory('/invalid')
+ assert.match(await drawer.locator('.status-code.response-error').textContent(),/^400\b/)
+ await until(async()=>await rows.count()>0)
+ assert.deepEqual(await descriptions('ok'),['失败标志'],'非默认响应按 HTTP 状态码匹配')
+ await closeHistory()
+ await openHistory('/missing')
+ assert.equal(await rows.count(),0,'无相同状态码的示例时不套用成功说明')
+ assert((await drawer.locator('pre.resp-code').innerText()).includes('/missing'))
+ assert.deepEqual(errors,[])
+ console.log('PASS 发送记录保留原文、按状态码匹配字段说明及无匹配降级')
 }
 main().catch(async error=>{console.error(error);if(page)await page.screenshot({path:path.join(artifacts,'failure.png')}).catch(()=>{});process.exitCode=1}).finally(async()=>{
  if(app){await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().forEach(w=>w.destroy())).catch(()=>{});await app.close()}

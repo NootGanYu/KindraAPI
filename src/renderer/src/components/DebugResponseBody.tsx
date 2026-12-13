@@ -5,6 +5,7 @@ import { JsonView, PreviewView } from './ResponseViews'
 import { isJsonText } from './JsonCode'
 import { highlightJsonHtml } from '@shared/jsonHighlight'
 import { buildAnnotatedJsonLines, descriptionByPath } from '@shared/annotatedJson'
+import ComparisonSplit from './ComparisonSplit'
 import { joinPointer } from '@shared/jsonFields'
 import type { FieldDoc } from '@shared/types'
 
@@ -44,7 +45,7 @@ export default function DebugResponseBody({ body, mime, base64, charset, filenam
   const [view, setView] = useState<View>('pretty')
   const [format, setFormat] = useState('Auto')
   const [encoding, setEncoding] = useState(charset || 'utf-8')
-  const [wrap, setWrap] = useState(false)
+  const [wrap, setWrap] = useState<boolean>()
   const [searching, setSearching] = useState(false)
   const [query, setQuery] = useState('')
   const [match, setMatch] = useState(0)
@@ -78,7 +79,7 @@ export default function DebugResponseBody({ body, mime, base64, charset, filenam
     const end = offset + content.length
     if (first >= positions.length || positions[first] >= end) {
       return (json !== null && typeof json === 'object') || isJsonText(content) ? (
-        <span dangerouslySetInnerHTML={{ __html: highlightJsonHtml(content) }} />
+        <span dangerouslySetInnerHTML={{ __html: highlightJsonHtml(content, json !== undefined) }} />
       ) : (
         content || '(空响应体)'
       )
@@ -105,6 +106,7 @@ export default function DebugResponseBody({ body, mime, base64, charset, filenam
     }))
     return rows.some(row => row.desc) ? rows : null
   }, [json, text, fieldDocs])
+  const wrapping = wrap ?? Boolean(annotated)
   let offset = 0, first = 0
   const highlightedRows = annotated?.map(row => {
     const content = highlighted(row.code, offset, first)
@@ -125,8 +127,8 @@ export default function DebugResponseBody({ body, mime, base64, charset, filenam
       <span className="debug-response-spacer" />
       {actions}
       <Tooltip title="搜索响应"><button aria-label="搜索响应" aria-pressed={searching} onClick={() => { setSearching(!searching); setView('pretty') }}><SearchOutlined /></button></Tooltip>
-      <Tooltip title="复制响应体"><button aria-label="复制响应体" onClick={async () => { const result = await window.api.app.copyText(decoded); result.ok ? message.success('响应体已复制') : message.error(result.error) }}><CopyOutlined /></button></Tooltip>
-      <Tooltip title="换行展示"><button aria-label="换行展示" aria-pressed={wrap} className={wrap ? 'on' : ''} onClick={() => setWrap(!wrap)}><EnterOutlined /></button></Tooltip>
+      {!annotated && <Tooltip title="复制响应体"><button aria-label="复制响应体" onClick={async () => { const result = await window.api.app.copyText(decoded); result.ok ? message.success('响应体已复制') : message.error(result.error) }}><CopyOutlined /></button></Tooltip>}
+      <Tooltip title="换行展示"><button aria-label="换行展示" aria-pressed={wrapping} className={wrapping ? 'on' : ''} onClick={() => setWrap(!wrapping)}><EnterOutlined /></button></Tooltip>
       <Tooltip title="下载响应"><button aria-label="下载响应" onClick={() => {
         const extension = mime.includes('json') ? 'json' : mime.includes('xml') ? 'xml' : mime.includes('html') ? 'html' : mime.startsWith('image/') ? mime.split('/')[1].split('+')[0] : 'txt'
         const url = URL.createObjectURL(new Blob([bytes ?? decoded], { type: mime || 'text/plain' }))
@@ -143,11 +145,13 @@ export default function DebugResponseBody({ body, mime, base64, charset, filenam
     </div>}
     {view === 'preview' ? <PreviewView mime={previewMime} body={decoded} base64={truncated ? undefined : base64} /> : view === 'visual' || view === 'table' ? <JsonView mode={view} body={decoded} /> :
       highlightedRows ? (
-        <div className={`resp-code debug-response-code${wrap ? ' wrap' : ''}`}>
-          <table className="debug-annot"><tbody>{highlightedRows}</tbody></table>
+        <div className={`resp-code debug-response-code annotated-response${wrapping ? ' wrap' : ''}`}>
+          <ComparisonSplit>
+            <table className="debug-annot"><colgroup><col /><col /><col /></colgroup><tbody>{highlightedRows}</tbody></table>
+          </ComparisonSplit>
         </div>
       ) : (
-        <pre className={`resp-code debug-response-code${wrap ? ' wrap' : ''}`}>{highlighted(text)}</pre>
+        <pre className={`resp-code debug-response-code${wrapping ? ' wrap' : ''}`}>{highlighted(text)}</pre>
       )}
   </div>
 }

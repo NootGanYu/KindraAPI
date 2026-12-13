@@ -138,8 +138,13 @@ async function bodyTools() {
   await input.fill('{"message":"incoming","extra":true}')
   await modal.getByRole('button', { name: /格.*式.*化/ }).click()
   assert.ok((await input.inputValue()).includes('\n'))
-  await modal.getByRole('button', { name: /预.*览/ }).click()
+  await modal.getByRole('button', { name: /^预\s*览$/ }).click()
   await settle(async () => (await modal.locator('.response-tool-preview').textContent()).includes('properties'), 'preview JSON import')
+  await modal.getByRole('separator', { name: '调整左右栏宽度' }).press('ArrowLeft')
+  await modal.getByRole('button', { name: '复制导入原文' }).click()
+  assert.equal(await app.evaluate(() => globalThis.__designResponseCopiedText), await input.inputValue())
+  await modal.getByRole('button', { name: '复制结构预览' }).click()
+  assert.equal(await app.evaluate(() => globalThis.__designResponseCopiedText), await modal.locator('.response-tool-preview').textContent())
   await modalShot(modal, 'import')
   await applyTool(modal)
   await save(examples => examples[0]?.raw?.includes('incoming'), 'merge imported JSON')
@@ -381,6 +386,8 @@ async function main() {
   page.setDefaultTimeout(10000)
   page.on('pageerror', error => errors.push(error.message))
   await page.waitForSelector('.app-shell')
+  // 避免自动化在弹窗缩放过程中打开下拉菜单，导致菜单按过渡宽度布局。
+  await page.addStyleTag({ content: '.ant-modal { transform: none !important; }' })
   await page.locator('.rail-btn').filter({ hasText: 'APIs' }).click()
   await page.locator('.tab-add').click()
   await page.locator('.url-input input').waitFor()
@@ -391,6 +398,7 @@ async function main() {
   })
   projectId = ids.projectId
   targetId = ids.targetId
+  await page.locator('.mode-row .segmented').getByText('设计', { exact: true }).click()
   response = page.locator('.design-response')
   await response.scrollIntoViewIfNeeded()
   assert.equal(await response.locator('.resp-expect-item').count(), 0)

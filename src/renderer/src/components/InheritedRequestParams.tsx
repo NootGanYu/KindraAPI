@@ -14,7 +14,7 @@ export default function InheritedRequestParams({ draft, location, onChange }: {
   const projectId = useApp(state => state.project?.project_id)
   const targets = useApp(state => state.targets)
   const [entries, setEntries] = useState<Entry[]>([])
-  const [hidden, setHidden] = useState(false)
+  const [hidden, setHidden] = useState(true)
   const [error, setError] = useState('')
   const keyOf = (key: string): string => location === 'header' ? key.trim().toLowerCase() : key
   useEffect(() => {

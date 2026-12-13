@@ -1,4 +1,4 @@
-import { app } from 'electron'
+import { app, BrowserWindow } from 'electron'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -198,6 +198,8 @@ async function main(): Promise<void> {
   assert.deepEqual(Object.keys(buildFieldSchema('{"first":1,"second":2}', orderedDocs).schema.properties as object), ['second', 'first'])
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'kindra-docs-'))
   app.setPath('userData', userData)
+  // 关闭分享页验收窗口后继续跑余下的 MCP 回归，结束时由 main 显式退出。
+  app.on('window-all-closed', () => {})
   await app.whenReady()
   const project = store.ensureDefaultProject()
   const config = { ...store.getMcpConfig(), enabled: true, port: await freePort(), allow_write: true, allow_execute: true, allowed_project_ids: [project.project_id] }
@@ -477,15 +479,6 @@ async function main(): Promise<void> {
       assert(filledPage.includes(`<th>${heading}</th>`), `complete field table keeps column ${heading}`)
     }
     assert(filledPage.includes('.annot-scroll{overflow-x:auto'), 'annotated view scrolls horizontally on narrow screens')
-    assert(filledPage.includes('min-width:700px'), 'annotated view keeps two columns without stacking')
-    assert(
-      !/\.annot\{[^}]*table-layout:fixed/.test(filledPage),
-      'annotated table must not use fixed layout, which lets long lines cover the description column'
-    )
-    assert(
-      /\.annot\{[^}]*table-layout:auto/.test(filledPage),
-      'annotated table grows with content so the outer scroll container can scroll horizontally'
-    )
     assert.equal(annotatedBlocks(filledHtmlExport).length, 2, 'HTML export renders the same annotated blocks')
 
     // 请求体注解视图：与响应示例同一套补全与逐行说明，仅展示不回写；可编辑态仍为文本框。
@@ -540,6 +533,45 @@ async function main(): Promise<void> {
     )
     const requestHtmlExport = await (await fetch(`${base}/a/${requestBodyId}/download?format=html`)).text()
     assert.equal(annotatedBlocks(requestHtmlExport).length, 2, 'HTML export renders request and response annotated blocks')
+    const offlineFile = path.join(userData, 'annotation.html')
+    fs.writeFileSync(offlineFile, requestHtmlExport)
+    const preview = new BrowserWindow({ show: false, width: 1024, webPreferences: { sandbox: true } })
+    try {
+      for (const offline of [false, true]) {
+        if (offline) await preview.loadFile(offlineFile)
+        else await preview.loadURL(`${base}/a/${requestBodyId}`)
+        const result = await preview.webContents.executeJavaScript(`(async () => {
+          const [request, response] = document.querySelectorAll('.annot-split')
+          const divider = request.querySelector('.annot-divider')
+          const desc = request.querySelector('.annot-desc')
+          const before = desc.getBoundingClientRect().left
+          divider.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowLeft',bubbles:true}))
+          const after = desc.getBoundingClientRect().left
+          const copied = []
+          Object.defineProperty(navigator, 'clipboard', {value:{writeText:async text => copied.push(text)}})
+          request.querySelector('[data-column=json]').click()
+          response.querySelector('[data-column=desc]').click()
+          await new Promise(resolve => setTimeout(resolve, 0))
+          const cleanCopy = !document.querySelector('.annot-head,.copy-toast') &&
+            document.querySelectorAll('.annot-copy.copied').length === 2 &&
+            [...document.querySelectorAll('.annot-copy')].every(el => !el.textContent && el.title && el.title === el.getAttribute('aria-label'))
+          const cell = request.querySelector('.annot-json')
+          cell.click()
+          cell.textContent = 'x'.repeat(500)
+          desc.textContent = '长说明'.repeat(200)
+          return {moved:after < before, independent:response.querySelector('.annot-divider').getAttribute('aria-valuenow'),
+            copied, cleanCopy, active:cell.parentElement.classList.contains('annot-active'),
+            wrapped:[cell,desc].every(el=>el.scrollWidth<=el.clientWidth+1) && cell.offsetHeight===desc.offsetHeight}
+        })()`)
+        assert(result.moved && result.wrapped && result.active && result.cleanCopy, JSON.stringify(result))
+        assert.equal(result.independent, '52')
+        assert.equal(JSON.parse(result.copied[0]).name, '真实请求')
+        assert.equal(result.copied[1], '状态')
+      }
+      console.log('PASS 在线文档及离线 HTML 请求与响应分栏独立调整、换行对齐、复制和行高亮')
+    } finally {
+      preview.destroy()
+    }
 
     // 在线调试可编辑态：请求体保留文本框，不做注解。
     store.updateDocShare(project.project_id, share.share_id, {

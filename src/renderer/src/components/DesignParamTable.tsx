@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
-import { App, Button, Checkbox, Input, Modal, Popover, Segmented, Select, Tooltip } from 'antd'
+import { App, Checkbox, Input, Modal, Popover, Segmented, Select, Tooltip } from 'antd'
+import ComparisonSplit from './ComparisonSplit'
 import { CopyOutlined, DeleteOutlined, MoreOutlined } from '@ant-design/icons'
 import type { DictFieldType, Param } from '@shared/types'
 import { DICT_FIELD_TYPES } from '@shared/types'
@@ -179,11 +180,13 @@ export default function DesignParamTable({ params, onChange, keyPlaceholder = '�
         if (!bulkResult.error) setBulkText(mode === '带描述' ? JSON.stringify(mergeBulkEntries(), null, 2) : mode === 'Raw-Json格式' ? JSON.stringify(Object.fromEntries(bulkResult.entries.map(entry => [entry.key, entry.value])), null, 2)
           : bulkResult.entries.map(entry => `${entry.key}:${entry.value}`).join('\n'))
       }} />
-      <div className="design-bulk-edit">
+      <ComparisonSplit className="design-bulk-edit" columns={[
+        { title: '批量参数', text: bulkText },
+        { title: '解析结果', text: bulkResult.entries.map(entry => `${entry.key}\t${entry.value}`).join('\n') }
+      ]}>
         <Input.TextArea aria-label="批量参数" value={bulkText} onChange={event => setBulkText(event.target.value)} rows={12} spellCheck={false} />
         <div className="design-bulk-preview">{bulkResult.error ? <div role="alert">{bulkResult.error}</div> : <table className="simple-table"><thead><tr><th>参数名</th><th>参数值</th></tr></thead><tbody>{bulkResult.entries.map((entry, index) => <tr key={index}><td>{entry.key}</td><td>{entry.value}</td></tr>)}</tbody></table>}</div>
-      </div>
-      <Button size="small" onClick={async () => { const result = await window.api.app.copyText(bulkText); result.ok ? message.success('已复制') : message.error(result.error) }}>复制</Button>
+      </ComparisonSplit>
     </Modal>
   </>
 }

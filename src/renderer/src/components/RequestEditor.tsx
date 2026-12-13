@@ -710,7 +710,7 @@ export default function RequestEditor({ draft, onChange, mode = 'design', intro,
     if (activeTab === 'Header') {
       return (
         <div className="req-body">
-          <InheritedRequestParams draft={draft} location="header" onChange={parameter => setRequest({ header: { ...request.header, parameter } })} />
+          <InheritedRequestParams key={activeTab} draft={draft} location="header" onChange={parameter => setRequest({ header: { ...request.header, parameter } })} />
           <ParameterTable
             title="公共参数（Header）"
             params={(request.header?.parameter ?? []).filter(param => !param.inherited_override)}
@@ -724,7 +724,7 @@ export default function RequestEditor({ draft, onChange, mode = 'design', intro,
     if (activeTab === 'Query') {
       return (
         <div className="req-body">
-          <InheritedRequestParams draft={draft} location="query" onChange={parameter => setRequest({ query: { ...request.query, parameter } })} />
+          <InheritedRequestParams key={activeTab} draft={draft} location="query" onChange={parameter => setRequest({ query: { ...request.query, parameter } })} />
           <ParameterTable
             title="查询参数（Query）"
             params={(request.query?.parameter ?? []).filter(param => !param.inherited_override)}
@@ -739,7 +739,7 @@ export default function RequestEditor({ draft, onChange, mode = 'design', intro,
     if (activeTab === 'Path') {
       return (
         <div className="req-body">
-          <InheritedRequestParams draft={draft} location="restful" onChange={parameter => setRequest({ restful: { ...request.restful, parameter } })} />
+          <InheritedRequestParams key={activeTab} draft={draft} location="restful" onChange={parameter => setRequest({ restful: { ...request.restful, parameter } })} />
           <ParameterTable
             path
             title="路径参数（Path）"

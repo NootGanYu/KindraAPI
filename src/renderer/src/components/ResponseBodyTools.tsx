@@ -7,6 +7,7 @@ import { useTargetEditLock } from './TargetEditScope'
 import { validateSchema } from './schemas/modelUtils'
 import JsonFieldTable from './JsonFieldTable'
 import JsonCode from './JsonCode'
+import ComparisonSplit from './ComparisonSplit'
 
 type Tool = 'raw' | 'preview' | 'import' | 'code' | 'search' | 'fields' | null
 const pretty = (value: unknown): string => JSON.stringify(value, null, 2)
@@ -189,8 +190,12 @@ export default function ResponseBodyTools({ example, projectId, structure, onCha
           <Button size="small" onClick={() => { try { setText(pretty(JSON.parse(text))) } catch { setError('请输入有效 JSON') } }}>格式化</Button>
           <Button size="small" loading={busy} onClick={() => { void run(async () => { const result = await imported(); if (mounted.current) setPreview(pretty(result.schema)) }) }}>预览</Button>
         </div>
-        <div className="response-import-editors"><Input.TextArea aria-label="导入响应结构" className="mono" rows={14} value={text} onChange={event => setText(event.target.value)} spellCheck={false} />
-          {preview ? <JsonCode className="response-tool-preview" text={preview} /> : <pre className="response-tool-preview">导入结构预览</pre>}</div>
+        <ComparisonSplit className="response-import-editors" columns={[
+          { title: '导入原文', text }, { title: '结构预览', text: preview }
+        ]}>
+          <Input.TextArea aria-label="导入响应结构" className="mono" rows={14} value={text} onChange={event => setText(event.target.value)} spellCheck={false} />
+          {preview ? <JsonCode className="response-tool-preview" text={preview} /> : <pre className="response-tool-preview">导入结构预览</pre>}
+        </ComparisonSplit>
         <p className="muted">智能合并保留已有字段规则；完全覆盖替换结构和示例。</p>
       </>}
       {tool === 'code' && <>

@@ -31,7 +31,8 @@ import { buildAnnotatedJsonLines, descriptionByPath } from '@shared/annotatedJso
 import { fillResponseExample } from '@shared/responseExample'
 import { createZip, type ZipEntry } from './zip'
 import { DEBUG_SCRIPT } from './debug-client'
-import { SHARE_SCRIPT } from './share-client'
+import { OFFLINE_ANNOTATIONS, SHARE_SCRIPT } from './share-client'
+import { ANNOTATION_SPLIT_CSS } from '@shared/annotationSplit'
 import {
   inlineMermaidScripts,
   MERMAID_INIT_FILE,
@@ -588,15 +589,12 @@ pre{margin:8px 0 0;padding:13px 15px;background:var(--code);border:1px solid var
 .example .example-body{padding:12px 14px}
 .example pre{margin:0;border:none;background:transparent;padding:0}
 .annot-scroll{overflow-x:auto;margin-top:8px}
-.annot{width:100%;min-width:700px;border-collapse:collapse;table-layout:auto;font:12.5px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:#fff}
-.annot td{border:0;border-bottom:1px solid #efe9dc;padding:0 12px;vertical-align:top;white-space:pre;word-break:normal}
+${ANNOTATION_SPLIT_CSS}
+.annot-scroll .annot-split{font:12.5px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.annot td{border:0;border-bottom:1px solid #efe9dc}
 .annot tr:last-child td{border-bottom:0}
-.annot .annot-ln{width:52px;background:var(--code);color:#b6ab97;text-align:right;font-variant-numeric:tabular-nums;user-select:none;white-space:nowrap;padding:0 10px}
-.annot .annot-json{width:60%;background:var(--code);white-space:pre}
-.annot .annot-desc{border-left:1px solid var(--line);color:var(--muted);white-space:pre-wrap;word-break:break-word}
-.annot.select-json .annot-desc{user-select:none}
-.annot.select-desc .annot-json{user-select:none}
-.annot tbody tr:hover td{background:#fbf7ee}
+.annot .annot-ln{background:var(--code);color:#b6ab97}
+.annot .annot-json{background:var(--code)}
 .annot tbody tr.annot-active td{background:#fdf1d3}
 .annot tbody tr.annot-active .annot-ln{background:#f6e7c4;color:#7a6234}
 details.raw-request{margin-top:12px;border-top:1px dashed var(--line);padding-top:10px}
@@ -778,14 +776,21 @@ function renderWarning(warnings: ExampleWarning[], raw: string): string {
  */
 function renderAnnotatedJson(value: unknown, docs: FieldDoc[] | undefined): string {
   const descriptions = descriptionByPath(docs)
+  let hasDescription = false
   const rows = buildAnnotatedJsonLines(value)
     .map((line, index) => {
       const desc = line.path ? descriptions.get(joinPointer(line.path)) ?? '' : ''
+      if (desc) hasDescription = true
       const code = '  '.repeat(line.indent) + line.text
       return `<tr><td class="annot-ln">${index + 1}</td><td class="annot-json">${escapeHtml(code)}</td><td class="annot-desc">${escapeHtml(desc)}</td></tr>`
     })
     .join('')
-  return `<div class="annot-scroll"><table class="annot"><tbody>${rows}</tbody></table></div>`
+  return `<div class="annot-scroll"><div class="annot-split">
+    <button type="button" class="annot-copy" data-column="json" aria-label="复制 JSON" title="复制 JSON"></button>
+    <button type="button" class="annot-copy" data-column="desc" aria-label="复制字段说明" title="复制字段说明"${hasDescription ? '' : ' disabled'}></button>
+    <div class="annot-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整 JSON 和字段说明宽度" aria-valuenow="52" title="左右拖动调整宽度，双击恢复默认"></div>
+    <table class="annot"><colgroup><col><col><col></colgroup><tbody>${rows}</tbody></table>
+  </div></div>`
 }
 
 function renderResponseExample(
@@ -1542,7 +1547,7 @@ function renderShareShell(
     ? `<script src="/share-assets/share.js"></script>${
         ctx.share.settings.allow_debug ? '<script src="/share-assets/debug.js"></script>' : ''
       }`
-    : ''
+    : body.includes('class="annot-split"') ? `<script>${OFFLINE_ANNOTATIONS}</script>` : ''
   const hasMermaid = body.includes('class="mermaid"') && scanHtmlMermaid(body).hasPlaceholder
   const mermaidScripts = hasMermaid ? shareMermaidScripts(ctx) : ''
   return pageShell(title, `${body}${scripts}${mermaidScripts}`, hasMermaid ? MERMAID_CSS : '')

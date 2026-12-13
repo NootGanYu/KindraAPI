@@ -35,6 +35,37 @@ interface Props {
 
 const TABS = ['实时响应', '响应头', 'Cookie', '响应示例', '字段说明', '实际请求', '控制台']
 
+function statusTone(code: string | number): string {
+  const value = Number(code)
+  if (value >= 200 && value < 300) return 'response-ok'
+  if (value >= 400 && value < 600) return 'response-error'
+  return ''
+}
+
+function ExampleStatus({ example, examples, onSelect }: {
+  example: ResponseExample
+  examples: ResponseExample[]
+  onSelect: (id: string) => void
+}): JSX.Element {
+  const { code = 200, name = '示例', content_type: mime } = example.expect ?? {}
+  const summary = <>
+    <span className={`status-code ${statusTone(code)}`}>{code}</span>
+    <span className="resp-example-name">{name}</span>
+    {mime && <span className="resp-example-mime">{mime}</span>}
+  </>
+  const title = [code, name, mime].filter(Boolean).join(' · ')
+  if (examples.length < 2) return <span className="resp-example-summary" title={title}>{summary}</span>
+  return <Dropdown trigger={['click']} menu={{
+    selectedKeys: [example.example_id], onClick: ({ key }) => onSelect(key),
+    items: examples.map(item => {
+      const status = item.expect?.code ?? 200
+      return { key: item.example_id, label: <><span className={`status-code ${statusTone(status)}`}>{status}</span> {item.expect?.name ?? '示例'}</> }
+    })
+  }}>
+    <button type="button" className="resp-example-summary" title={title} aria-label="切换响应示例">{summary}<DownOutlined /></button>
+  </Dropdown>
+}
+
 function pretty(text: string): string {
   try {
     return JSON.stringify(JSON.parse(text), null, 2)
@@ -114,6 +145,7 @@ export default function ResponsePanel({
   const { message, modal } = AntApp.useApp()
   const design = mode === 'design'
   const debug = mode === 'debug'
+  const showBodyViewer = debug || (mode === 'view' && !onChangeExamples)
   const visibleTabs = design
     ? ['Body', 'Header', '期望设置']
     : debug
@@ -153,7 +185,7 @@ export default function ResponsePanel({
   }, [mode, projectId, targetId, viewMode])
 
   const response = record?.response ?? null
-  const ok = response && !record?.error
+  const showingExample = !design && (activeTab === '响应示例' || activeTab === '字段说明')
   const bodyText = response?.body ?? ''
 
   const copyText = async (text: string): Promise<void> => {
@@ -471,21 +503,17 @@ export default function ResponsePanel({
       }
       const raw = example.raw ?? ''
       return (
-        <div className="resp-filled">
+        <div className={`resp-filled${showBodyViewer ? ' debug-response-content' : ''}`}>
           {referenceBar}
           {modelWarning ? (
             <div className="muted" style={{ color: '#a47400', marginBottom: 8, fontSize: 11 }}>
               {modelWarning}
             </div>
           ) : null}
-          {design ? null : (
-            <div className="resp-meta">
-              <span className="method-text">{example.expect?.code ?? '200'}</span>
-              <span>{example.expect?.name ?? '示例'}</span>
-              <span className="muted">{example.expect?.content_type}</span>
-            </div>
-          )}
-          {debug ? <DebugResponseBody key={example.example_id} body={raw} mime={example.expect?.content_type ?? 'application/json'} filename={example.expect?.name ?? 'response'} /> : viewMode === 'pretty' ? (
+          {showBodyViewer ? (
+            <DebugResponseBody key={example.example_id} body={raw} mime={example.expect?.content_type ?? 'application/json'}
+              filename={example.expect?.name ?? 'response'} fieldDocs={exampleFieldDocs} />
+          ) : viewMode === 'pretty' ? (
             <JsonText className="resp-code" text={pretty(raw)} emptyText="(空响应示例)" />
           ) : viewMode === 'raw' ? (
             <Input.TextArea aria-label="响应示例 JSON" autoSize={{ minRows: 8, maxRows: 24 }} value={raw} readOnly={Boolean(exampleModelId) || !onChangeExamples || debug} onChange={event => changeExample({ raw: event.target.value })} />
@@ -604,7 +632,7 @@ export default function ResponsePanel({
         {!debug && <div className="resp-meta">
           {response ? (
             <>
-              <span className={ok ? 'status-code' : 'status-code'} style={{ color: ok ? '#2f7d4f' : '#d94a34' }}>
+              <span className={`status-code ${statusTone(response.code)}`}>
                 {response.code} {response.status}
               </span>
               <span>{response.response_time} ms</span>
@@ -622,7 +650,7 @@ export default function ResponsePanel({
             响应体超过 2MB，仅保留前 2MB；预览和下载均使用截断内容
           </div>
         ) : null}
-        {debug && record ? <>
+        {showBodyViewer ? <>
           {response && <DebugResponseBody key={record.record_id} body={bodyText} mime={response.mime.mime} base64={response.body_base64} charset={response.charset} filename={record.target_name} truncated={response.body_truncated} fieldDocs={exampleFieldDocs}
             actions={onChangeExamples && <Dropdown trigger={['click']} menu={{ items: [{ key: 'new', label: '新增响应示例' }, { key: 'update', label: '更新当前示例（保留字段规则）', disabled: !example }], onClick: ({ key }) => saveRecordedExample(key === 'update') }}><button aria-label="保存为响应示例">保存为响应示例 <DownOutlined /></button></Dropdown>} />}
         </> : viewMode === 'pretty' ? (
@@ -654,7 +682,7 @@ export default function ResponsePanel({
 
   return (
     <section className={`resp${design ? ' resp--design' : ''}`}>
-      {(design || ((activeTab === '响应示例' || activeTab === '字段说明') && (examples?.length ?? 0) > 0)) ? (
+      {design ? (
         <div className="resp-expect-tabs">
           {(examples ?? []).map(item => (
             <div key={item.example_id} className={`resp-expect-item${item.example_id === example?.example_id ? ' active' : ''}`}>
@@ -681,13 +709,15 @@ export default function ResponsePanel({
           ) : null}
         </div>
       ) : null}
-      {debug ? <div className="resp-debug-head">{responseTabs}
+      {debug || showingExample ? <div className="resp-debug-head">{responseTabs}
         <Dropdown trigger={['click']} menu={{ selectedKeys: [activeTab], items: visibleTabs.map(tab => ({ key: tab, label: tab })), onClick: ({ key }) => setActiveTab(key) }}>
           <button className="editor-tab-overflow" aria-label="更多响应标签"><MoreOutlined /></button>
         </Dropdown>
         <div className="debug-response-status" aria-live="polite">
-          {loading ? <span>请求中…</span> : response ? <>
-            <Tooltip title={response.status}><span className={`debug-http-code${response.code >= 400 ? ' error' : ''}`}>{response.code}</span></Tooltip>
+          {showingExample ? (
+            example && <ExampleStatus example={example} examples={examples ?? []} onSelect={selectExample} />
+          ) : loading ? <span>请求中…</span> : response ? <>
+            <Tooltip title={response.status}><span className={`debug-http-code ${statusTone(response.code)}`}>{response.code}</span></Tooltip>
             <Popover content={<HeaderTable rows={Object.entries(response.timings).map(([key, value]) => [key, `${value} ms`])} />} title="请求计时（自开始的偏移）"><span className="debug-response-time">{response.response_time >= 1000 ? `${(response.response_time / 1000).toFixed(3)}s` : `${response.response_time}ms`}</span></Popover>
             <Tooltip title={response.mime.mime}><span>{formatSize(response.size)}</span></Tooltip>
           </> : record ? <span>{record.error?.type === 'cancelled' ? '已取消' : '请求失败'}</span> : null}
@@ -699,7 +729,7 @@ export default function ResponsePanel({
         <ResponseBodyTools key={example.example_id} example={example} projectId={projectId} structure={contentTab === '字段说明'}
           onChange={patch => changeExample(patch, example.example_id)} onShowExample={() => setDesignBodyView('响应示例')} />
       </div>}
-      {!debug && ((record && activeTab === '实时响应') || (activeTab === '响应示例' && example)) ? (
+      {!showBodyViewer && ((record && activeTab === '实时响应') || (activeTab === '响应示例' && example)) ? (
         <div className="resp-toolbar">
           <button
             className={viewMode === 'pretty' ? 'on' : ''}
