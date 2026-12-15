@@ -521,7 +521,23 @@ async function main() {
   )
   await page.getByPlaceholder('关键字/URL').fill('')
 
-  console.log('PASS 接口树多选拖动与插入目标提示')
+  log('STEP 双击目录和接口后，全选原名称，纯键盘重命名')
+  for (const [oldName, nextName] of [['目标目录', 'Rename folder'], ['根接口 B', 'Rename API']]) {
+    await row(oldName).locator('.tree-node-name').dblclick()
+    await page.waitForFunction((name) => {
+      const input = document.querySelector('.ant-modal input[placeholder="名称"]')
+      return input && input === document.activeElement && input.value === name
+        && input.selectionStart === 0 && input.selectionEnd === name.length
+    }, oldName)
+    await page.keyboard.type(nextName)
+    await page.keyboard.press('Enter')
+    await waitForRow(nextName, true)
+    await waitForRow(oldName, false)
+  }
+
+  await page.getByRole('button', { name: '刷新项目', exact: true }).click()
+  await page.getByText('项目已是最新', { exact: true }).waitFor()
+  console.log('PASS 接口树多选拖动、键盘重命名与项目刷新反馈')
 }
 
 main()
