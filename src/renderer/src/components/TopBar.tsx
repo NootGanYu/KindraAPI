@@ -28,8 +28,7 @@ export default function TopBar(): JSX.Element {
   const createProject = useApp((s) => s.createProject)
   const renameProject = useApp((s) => s.renameProject)
   const deleteProject = useApp((s) => s.deleteProject)
-  const reloadTargets = useApp((s) => s.reloadTargets)
-  const reloadEnvironments = useApp((s) => s.reloadEnvironments)
+  const refreshProject = useApp((s) => s.refreshProject)
   const mcpConfig = useApp((s) => s.mcpConfig)
   const mcpStatus = useApp((s) => s.mcpStatus)
   const saveMcp = useApp((s) => s.saveMcp)
@@ -47,7 +46,18 @@ export default function TopBar(): JSX.Element {
   }
 
   const refresh = (): void => {
-    void runRefreshFeedback(() => Promise.all([reloadTargets(), reloadEnvironments()]))
+    void runRefreshFeedback(async () => {
+      try {
+        const result = await refreshProject()
+        if (result === 'updated') message.success('项目已更新')
+        if (result === 'current') message.success('项目已是最新')
+        if (result === 'pending') message.warning('刷新完成，有外部更新待处理，未保存的草稿已保留')
+      } catch (error) {
+        if (useApp.getState().project === project) {
+          message.error(`项目刷新失败：${(error as Error).message}`)
+        }
+      }
+    })
   }
 
   const toggleMcp = async (): Promise<void> => {

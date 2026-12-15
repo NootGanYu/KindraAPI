@@ -31,9 +31,11 @@ async function main(): Promise<void> {
       data: await withTargetChanges('ui', undefined, () => storage.reorderTargets(pid, parentId, orderedIds)) }),
     saveCopy: async (pid: string, draft: any) => ({ ok: true as const,
       data: await withTargetChanges('ui', undefined, () => storage.saveTargetCopy(pid, draft)) })
+  }, envs: {
+    list: async (pid: string) => ({ ok: true as const, data: storage.listEnvironments(pid) })
   } }
   ;(globalThis as any).window = { api }
-  useApp.setState({ project, ready: true, tabs: [], drafts: {}, baselines: {}, pendingUpdates: {}, editLocks: {}, activeId: null })
+  useApp.setState({ project, environments: storage.listEnvironments(projectId), ready: true, tabs: [], drafts: {}, baselines: {}, pendingUpdates: {}, editLocks: {}, activeId: null })
   const off = onTargetChanges(event => {
     events.push(event)
     const task = ui().syncTargets(event)
@@ -68,10 +70,39 @@ async function main(): Promise<void> {
     assert.equal(ui().activeId, other, 'background update must not select the tab')
     console.log('PASS MCP persisted changes refresh open clean tabs, definitions, title and feedback')
 
+    assert.equal(await ui().refreshProject(), 'current')
+    assert.equal(ui().tabs.find(tab => tab.id === id)!.syncedBy, undefined)
+    const originalRefreshRead = api.targets.read
+    try {
+      api.targets.read = async (pid, targetId) => {
+        const result = await originalRefreshRead(pid, targetId)
+        if (targetId === id) throw new Error('读盘失败')
+        return result
+      }
+      await assert.rejects(ui().refreshProject(), /读盘失败/)
+      api.targets.read = async (pid, targetId) => {
+        const result = await originalRefreshRead(pid, targetId)
+        return targetId === other && result.data.target ? { ...result, data: {
+          ...result.data, revision: 'manual-refresh-test',
+          target: { ...result.data.target, description: '手动刷新读到的新内容' }
+        } } : result
+      }
+      assert.equal(await ui().refreshProject(), 'updated')
+      assert.equal(ui().drafts[other].description, '手动刷新读到的新内容')
+      assert.equal(ui().tabs.find(tab => tab.id === other)!.syncedBy, undefined)
+    } finally {
+      api.targets.read = originalRefreshRead
+    }
+    await ui().refreshProject()
+
     ui().patchDraft(id, { description: '本地未保存内容' })
     await call('upsert_api', { target_id: id, description: 'MCP 修改' })
     assert.equal(ui().drafts[id].description, '本地未保存内容')
     assert.equal(ui().pendingUpdates[id].target!.description, 'MCP 修改')
+    assert.equal(await ui().refreshProject(), 'pending')
+    assert.equal(ui().drafts[id].description, '本地未保存内容')
+    assert.equal(ui().tabs.find(tab => tab.id === id)!.externalSource, 'MCP')
+    console.log('PASS manual refresh reports current, changed and error; acknowledges MCP without discarding drafts')
     await assert.rejects(ui().saveTarget(id), /保存冲突/)
     const confirmed = ui().saveConflict!.snapshot.revision!
     await call('upsert_api', { target_id: id, description: '确认期间又修改' })

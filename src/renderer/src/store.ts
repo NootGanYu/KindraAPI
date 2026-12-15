@@ -98,6 +98,7 @@ interface AppState {
   ) => Promise<TargetTransferResult>
   reloadTargets: () => Promise<void>
   reloadEnvironments: () => Promise<void>
+  refreshProject: () => Promise<'updated' | 'current' | 'pending' | undefined>
   openTarget: (id: string) => Promise<void>
   createTarget: (parentId: string, type: 'folder' | 'api') => Promise<Target>
   cloneTarget: (id: string) => Promise<Target>
@@ -161,10 +162,12 @@ interface RefreshOptions {
   modelsChanged?: boolean
   /** 同一次界面操作已由本地应用：只校准并发基线，不显示为外部更新。 */
   local?: boolean
+  /** 手动刷新确认已读取的版本，但不丢弃待处理的外部更改。 */
+  manual?: boolean
 }
 
 async function refreshOpenTarget(id: string, options: RefreshOptions = {}): Promise<void> {
-  const { source = '外部', force = false, runtimeOnly = false, modelsChanged = false, local = false } = options
+  const { source = '外部', force = false, runtimeOnly = false, modelsChanged = false, local = false, manual = false } = options
   const before = useApp.getState()
   const projectId = before.project?.project_id, tab = before.tabs.find(tab => tab.id === id)
   if (!projectId || !tab) return
@@ -184,7 +187,8 @@ async function refreshOpenTarget(id: string, options: RefreshOptions = {}): Prom
     }
     const changed = snapshot.revision !== state.baselines[id]?.revision
     if (!force && !changed && !modelsChanged) {
-      useApp.setState(current => ({ tabs: current.tabs.map(item => item.id === id ? { ...item, syncError: undefined } : item) }))
+      useApp.setState(current => ({ tabs: current.tabs.map(item => item.id === id ? { ...item, syncError: undefined,
+        ...(manual && !current.pendingUpdates[id] ? { syncedBy: undefined } : {}) } : item) }))
       return
     }
     if (!snapshot.target) {
@@ -227,8 +231,16 @@ async function refreshOpenTarget(id: string, options: RefreshOptions = {}): Prom
       return
     }
     if (!force && hasLocalEdits(id)) {
-      useApp.setState(current => ({ pendingUpdates: { ...current.pendingUpdates, [id]: snapshot },
-        tabs: current.tabs.map(item => item.id === id ? { ...item, externalSource: source, syncError: undefined } : item) }))
+      useApp.setState(current => {
+        // 手动重读同一个待处理版本时，保留它原有的更新来源。
+        const alreadyPending = manual && current.pendingUpdates[id]?.revision === snapshot.revision
+        return {
+          pendingUpdates: { ...current.pendingUpdates, [id]: snapshot },
+          tabs: current.tabs.map(item => item.id === id ? {
+            ...item, externalSource: alreadyPending ? (item.externalSource ?? source) : source, syncError: undefined
+          } : item)
+        }
+      })
       return
     }
     useApp.setState(current => {
@@ -238,7 +250,7 @@ async function refreshOpenTarget(id: string, options: RefreshOptions = {}): Prom
         baselines: { ...current.baselines, [id]: snapshot }, pendingUpdates,
         saveConflict: current.saveConflict?.id === id ? null : current.saveConflict,
         tabs: current.tabs.map(item => item.id === id ? { ...item, name: snapshot.target!.name, dirty: false,
-          externalSource: undefined, syncError: undefined, syncedBy: source,
+          externalSource: undefined, syncError: undefined, syncedBy: manual ? undefined : source,
           modelEpoch: (item.modelEpoch ?? 0) + (modelsChanged ? 1 : 0), resetKey: (item.resetKey ?? 0) + (force ? 1 : 0) } : item)
       }
     })
@@ -636,6 +648,24 @@ export const useApp = create<AppState>((set, get) => ({
         ? get().currentEnvId
         : environments[0]?.env_id ?? ''
     })
+  },
+
+  refreshProject: async () => {
+    const before = get()
+    if (!before.project) return
+    await Promise.all([
+      get().reloadTargets(),
+      get().reloadEnvironments(),
+      ...before.tabs.map(({ id }) => refreshOpenTarget(id, { manual: true }))
+    ])
+    const after = get()
+    if (after.project !== before.project) return
+    if (Object.keys(after.pendingUpdates).length) return 'pending'
+    const changed = before.tabs.some(({ id }) =>
+      before.baselines[id]?.revision !== after.baselines[id]?.revision
+    ) || JSON.stringify(before.targets) !== JSON.stringify(after.targets)
+      || JSON.stringify(before.environments) !== JSON.stringify(after.environments)
+    return changed ? 'updated' : 'current'
   },
 
   openTarget: async (id) => {

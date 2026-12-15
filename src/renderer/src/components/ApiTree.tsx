@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { App as AntApp, Button, Dropdown, Input, Modal, Popover, Tooltip, Tree } from 'antd'
 import type { DataNode } from 'antd/es/tree'
-import type { MenuProps } from 'antd'
+import type { InputRef, MenuProps } from 'antd'
 import {
   ApiOutlined,
   ArrowsAltOutlined,
@@ -147,6 +147,7 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
   const [newOpen, setNewOpen] = useState(false)
   const [renaming, setRenaming] = useState<TargetSummary | null>(null)
   const [renameValue, setRenameValue] = useState('')
+  const renameInput = useRef<InputRef>(null)
   const [describing, setDescribing] = useState<TargetSummary | null>(null)
   const [selectedKeys, setSelectedKeys] = useState<string[]>(() => (activeId ? [activeId] : []))
   const [dropHint, setDropHint] = useState<DropHint | null>(null)
@@ -854,10 +855,11 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
         cancelText="取消"
         onOk={() => void submitRename()}
         onCancel={() => setRenaming(null)}
+        afterOpenChange={(open) => { if (open) renameInput.current?.focus({ cursor: 'all' }) }}
         destroyOnClose
       >
         <Input
-          autoFocus
+          ref={renameInput}
           value={renameValue}
           placeholder="名称"
           onChange={(event) => setRenameValue(event.target.value)}
