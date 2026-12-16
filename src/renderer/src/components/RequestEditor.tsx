@@ -191,6 +191,7 @@ export default function RequestEditor({ draft, onChange, mode = 'design', intro,
   })
   const [saving, setSaving] = useState(false)
   const [jsonError, setJsonError] = useState<JsonError | null>(null)
+  const selectJsonPosition = useRef<(index: number) => void>(null)
   const [bodyView, setBodyView] = useState<'raw' | 'fields'>(debug ? 'raw' : 'fields')
   const [models, setModels] = useState<ModelSummary[]>([])
   const [pickerOpen, setPickerOpen] = useState(false)
@@ -373,11 +374,7 @@ export default function RequestEditor({ draft, onChange, mode = 'design', intro,
   const bodyLanguage = (Object.keys(BODY_LANGUAGES) as RawBodyLanguage[]).find(key => BODY_LANGUAGES[key] === bodyContentType) ?? 'text'
 
   const focusJsonError = (error: JsonError): void => {
-    const input = document.querySelector<HTMLTextAreaElement>('.editor-shell textarea')
-    if (!input) return
-    input.focus()
-    const start = Math.max(0, Math.min(error.index, Math.max(0, input.value.length - 1)))
-    input.setSelectionRange(start, Math.min(input.value.length, start + 1))
+    selectJsonPosition.current?.(error.index)
   }
 
   useEffect(() => {
@@ -552,20 +549,20 @@ export default function RequestEditor({ draft, onChange, mode = 'design', intro,
           ) : (
             <div className="editor-shell fill">
               <JsonBodyInput
+                selectRef={selectJsonPosition}
                 highlight={body.mode === 'json'}
                 aria-label="请求 Body"
                 value={body.raw ?? ''}
                 readOnly={Boolean(bodyModel)}
-                onChange={(event) => setBody({ raw: event.target.value })}
+                onChange={raw => setBody({ raw })}
                 onBlur={() => {
                   if (bodyModel) return
                   formatJsonBody()
                   const problem = latestRequest.current.body?.mode === 'json'
-      ? validateJson(latestRequest.current.body.raw ?? '') : null
+                    ? validateJson(latestRequest.current.body.raw ?? '') : null
                   setJsonError(problem)
                 }}
                 placeholder={body.mode === 'json' ? '{ "key": "value" }' : '请求体'}
-                spellCheck={false}
               />
             </div>
           )}

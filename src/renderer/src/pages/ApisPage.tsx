@@ -1,5 +1,5 @@
 import { AgentCandidateNotice } from '../components/AgentCandidates'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   App as AntApp,
   Button,
@@ -170,7 +170,7 @@ export default function ApisPage(): JSX.Element {
     try { await action() } catch (error) { message.error((error as Error).message) }
   }
 
-  const handleCreate = async (parentId: string, type: 'folder' | 'api'): Promise<void> => {
+  const handleCreate = useCallback(async (parentId: string, type: 'folder' | 'api'): Promise<void> => {
     if (creating) return
     setCreating(true)
     try {
@@ -180,16 +180,16 @@ export default function ApisPage(): JSX.Element {
     } finally {
       setCreating(false)
     }
-  }
+  }, [creating, createTarget, message])
 
-  const handleDelete = async (id: string): Promise<void> => {
+  const handleDelete = useCallback(async (id: string): Promise<void> => {
     try {
       await deleteTarget(id)
       message.success('已删除')
     } catch (error) {
       message.error((error as Error).message)
     }
-  }
+  }, [deleteTarget, message])
 
   const performClose = (ids: string[]): void => {
     for (const id of ids) closeTab(id)
@@ -366,10 +366,10 @@ export default function ApisPage(): JSX.Element {
     }
   }
 
-  const openShareNode = async (item: (typeof targets)[number]): Promise<void> => {
+  const openShareNode = useCallback(async (item: (typeof targets)[number]): Promise<void> => {
     if (!projectId) return
     try {
-      const tab = tabs.find((entry) => entry.id === item.target_id)
+      const tab = useApp.getState().tabs.find((entry) => entry.id === item.target_id)
       // 有未保存修改时先落盘，保证分享内容与当前界面一致。
       if (tab?.dirty) await saveTarget(item.target_id)
       const freshName =
@@ -382,7 +382,11 @@ export default function ApisPage(): JSX.Element {
     } catch (error) {
       message.error((error as Error).message)
     }
-  }
+  }, [projectId, saveTarget, message])
+
+  const openTransfer = useCallback((item: TargetSummary, mode: TargetTransferMode) => {
+    setTransfer({ item, mode })
+  }, [])
 
   const commitDescription = (html: string): void => {
     if (!active) return
@@ -397,10 +401,11 @@ export default function ApisPage(): JSX.Element {
       <PanelGroup direction="horizontal" autoSaveId="workbench-apis-layout-v2">
         <Panel defaultSize={22.5} minSize={18} maxSize={32}>
           <ApiTree
+            key={projectId}
             onCreate={handleCreate}
             onDelete={handleDelete}
-            onShare={(item) => void openShareNode(item)}
-            onTransfer={(item, mode) => setTransfer({ item, mode })}
+            onShare={openShareNode}
+            onTransfer={openTransfer}
           />
         </Panel>
         <PanelResizeHandle className="resize-handle resize-handle-v" />

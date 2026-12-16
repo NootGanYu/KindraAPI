@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
 import * as store from '../src/main/storage/store'
+import { redactEvidence } from '../src/main/flow/evidence'
 import { createFlow, createFlowEvent, createRequest } from '../src/shared/factories'
 import { runSavedFlow, getFlowRun, startFlowRun, pauseFlowRun, cancelFlowRun, resumeFlowRun, previewFlowRunRefresh, applyFlowRunRefresh } from '../src/main/flow/service'
 
@@ -19,6 +20,21 @@ async function until<T>(read: () => T, accepts: (value: T) => boolean): Promise<
 }
 
 async function main(): Promise<void> {
+  const projected = redactEvidence({
+    body: ' \n[{"session":"json-value","ok":true}]',
+    nested: JSON.stringify(JSON.stringify({ password: 'nested-value' })),
+    plain: 'text?access_token=url%2Dvalue',
+    broken: '{"bad"',
+    echo: 'json-value nested-value url-value seeded-value',
+    script: 'some code',
+    body_base64: 'opaque'
+  }, [' \t' + JSON.stringify({ Authorization: 'Bearer seeded-value' })])
+  assert.equal(projected.body, '[{"session":"[REDACTED]","ok":true}]')
+  assert.equal(projected.echo, '[REDACTED] [REDACTED] [REDACTED] [REDACTED]')
+  assert.equal(projected.broken, '{"bad"')
+  assert.equal(projected.script, '[REDACTED]')
+  assert.equal(projected.body_base64, undefined)
+  assert.doesNotMatch(JSON.stringify(projected), /nested-value|url%2Dvalue/)
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kindra-flow-review-'))
   app.setPath('userData', dir)
   await app.whenReady()

@@ -26,7 +26,8 @@ import * as store from '../storage/store'
 import { sendRequest } from '../request/executor'
 import { scanHtmlMermaid } from '@shared/mermaid'
 import { descriptionToHtml, descriptionToTextPreservingMermaid, htmlToText } from '@shared/richText'
-import { buildFieldRows, buildFieldSchema, joinPointer, typeLabel, type JsonFieldRow } from '@shared/jsonFields'
+import { documentSchema } from './documentFields'
+import { buildFieldRows, joinPointer, typeLabel, type JsonFieldRow } from '@shared/jsonFields'
 import { buildAnnotatedJsonLines, descriptionByPath } from '@shared/annotatedJson'
 import { fillResponseExample } from '@shared/responseExample'
 import { createZip, type ZipEntry } from './zip'
@@ -2144,7 +2145,7 @@ function buildOpenApi30(
           try {
             example = JSON.parse(raw)
             if (body.mode === 'json') {
-              const built = buildFieldSchema(raw, fieldDocs)
+              const built = documentSchema(raw, fieldDocs)
               schema = built.ok ? built.schema : schemaForExample(example)
             } else {
               schema = schemaForExample(example)
@@ -2158,7 +2159,7 @@ function buildOpenApi30(
             }
           }
         } else if (body.mode === 'json' && fieldDocs.length > 0) {
-          const built = buildFieldSchema('', fieldDocs)
+          const built = documentSchema('', fieldDocs)
           if (built.ok && built.hasFields) {
             operation.requestBody = {
               content: { 'application/json': { schema: built.schema } }
@@ -2184,7 +2185,7 @@ function buildOpenApi30(
         } catch {
           // keep string
         }
-        const built = buildFieldSchema(example.raw ?? '', example.field_docs ?? [])
+        const built = documentSchema(example.raw ?? '', example.field_docs ?? [])
         if (built.ok && built.hasFields) schema = built.schema
         const contentType = example.expect?.content_type || 'application/json'
         const warnings =

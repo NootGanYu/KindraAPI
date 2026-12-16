@@ -9,7 +9,8 @@ import type {
   Target
 } from '@shared/types'
 import { createId, createParam, createRequest, createTarget } from '@shared/factories'
-import { buildFieldRows, normalizeFieldDocs, pointerToPath, splitPointer, withDisplayPath } from '@shared/jsonFields'
+import { documentFields } from '../docs/documentFields'
+import { normalizeFieldDocs, pointerToPath, splitPointer, withDisplayPath } from '@shared/jsonFields'
 import { FIELD_TYPES, RULE_KEYS, validateRules } from '@shared/fieldRules'
 import { isOptionValue, optionKey } from '@shared/customAttributes'
 import * as store from '../storage/store'
@@ -135,7 +136,7 @@ export function strictDocumentationGaps(target: Target): DocumentationGap[] {
     if (body.mode === 'formdata' || body.mode === 'urlencoded') {
       for (const param of body[body.mode] ?? []) inspect(`body.${param.key}`, param, param.field_type)
     } else if (body.mode === 'json') {
-      for (const row of buildFieldRows(body.raw ?? '', body.field_docs ?? []).exportedRows) {
+      for (const row of documentFields(body.raw ?? '', body.field_docs ?? [])) {
         if (row.synthetic) continue
         inspect(`body.${row.path}`, row.doc ?? {}, row.type)
       }
@@ -143,7 +144,7 @@ export function strictDocumentationGaps(target: Target): DocumentationGap[] {
   }
   for (const example of resolved.response?.example ?? []) {
     if (example.expect?.model_id) continue
-    for (const row of buildFieldRows(example.raw ?? '', example.field_docs ?? []).exportedRows) {
+    for (const row of documentFields(example.raw ?? '', example.field_docs ?? [])) {
       if (row.synthetic) continue
       inspect(`response.${row.path}`, row.doc ?? {}, row.type)
     }
@@ -518,8 +519,8 @@ export function documentationIssues(target: Target): Array<{ path: string; missi
   }
   const body = resolved.request?.body
   if (body?.mode === 'formdata' || body?.mode === 'urlencoded') for (const p of body[body.mode] ?? []) inspect(`body.${p.key}`, p, p.field_type)
-  if (body?.mode === 'json') for (const row of buildFieldRows(body.raw ?? '', body.field_docs ?? []).exportedRows) inspect('body.' + row.path, row.doc ?? {}, row.type)
-  for (const example of resolved.response?.example ?? []) for (const row of buildFieldRows(example.raw ?? '', example.field_docs ?? []).exportedRows) inspect('response.' + row.path, row.doc ?? {}, row.type)
+  if (body?.mode === 'json') for (const row of documentFields(body.raw ?? '', body.field_docs ?? [])) inspect('body.' + row.path, row.doc ?? {}, row.type)
+  for (const example of resolved.response?.example ?? []) for (const row of documentFields(example.raw ?? '', example.field_docs ?? [])) inspect('response.' + row.path, row.doc ?? {}, row.type)
   return result
 }
 

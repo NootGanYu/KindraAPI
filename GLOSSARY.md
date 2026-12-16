@@ -1,5 +1,8 @@
 # GLOSSARY
 
+## 内置 MCP 启动程序（kindra-mcp）
+随桌面应用安装的本地程序。MCP 客户端通过标准输入和输出与它通信，程序将工具请求转发给正在运行的 KindraAPI。授权项目、写入权限和执行权限均由桌面端管理。
+
 ## 文档分享（Docs Share）
 
 - **分享范围（DocScope）**：一次分享覆盖的节点口径，取值 `project`（整项目）、`folder`（目录）、`api`（接口）、`custom`（自定义勾选）。

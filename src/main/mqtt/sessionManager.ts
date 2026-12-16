@@ -1334,19 +1334,19 @@ export async function testConnection(
 // MCP 游标拉取 / 空闲回收 / 退出
 // ---------------------------------------------------------------------------
 
-export function drainMessages(
+export async function drainMessages(
   projectId: string,
   sessionId: string,
   cursor: number,
   limit: number
-): { messages: MqttMessageSummary[]; nextCursor: number } {
+): Promise<{ messages: MqttMessageSummary[]; nextCursor: number }> {
   const found = findSessionBySessionId(sessionId)
   if (!found) throw new Error('会话不存在或已关闭')
   const session = found.session
   if (session.projectId !== projectId) throw new Error('项目不匹配')
   const start = Number.isInteger(cursor) && cursor >= 0 ? cursor : 0
   const size = Math.max(1, Math.min(Number.isFinite(limit) ? limit : 100, 500))
-  const messages = store.listMessagesAfter(
+  const messages = await store.listMessagesAfter(
     projectId,
     session.connectionId,
     start,

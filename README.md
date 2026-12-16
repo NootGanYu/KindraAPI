@@ -53,7 +53,7 @@ KindraAPI 是一款本地优先的 API 调试与协作工具。你在桌面端�
 
 1. 打开 **设置 → 集成 → MCP 服务**，开启服务，勾选允许 Agent 访问的项目。
 2. 发请求、跑用例时开启「执行权限」，维护接口文档时开启「写入权限」。只查接口定义时，两项都可以关闭。点击「保存 MCP 配置」。
-3. 点击「复制 Claude Desktop 配置」，将 KindraAPI 条目加入客户端的 MCP 配置并重新连接。其他支持 stdio 的客户端可沿用其中的 `command`、`args` 和 `env`。确保客户端能运行 `node`，并保持 KindraAPI 开启。
+3. 点击「复制 Claude Desktop 配置」，将 KindraAPI 条目加入客户端的 MCP 配置并重新连接。其他支持 stdio 的客户端可沿用其中的 `command`、`args` 和 `env`。安装包内置 `kindra-mcp`，客户端无需另装 Node.js。连接期间请保持 KindraAPI 运行。
 4. 让 Agent 调用 `list_projects` 核对授权范围。按图中配置，Agent 只能看到「商城开放平台」。当前版本提供 [75 个 MCP 工具](src/main/mcp/tools.ts)，可在设置页展开「已注册工具」查看。
 
 ## 内网分享
@@ -104,11 +104,19 @@ KindraAPI 是一款本地优先的 API 调试与协作工具。你在桌面端�
 | 复用数据结构 | 维护数据字典、可视化编辑模型，或从 MySQL 表结构导入。 |
 | 调试消息 | 通过 [MQTT](#mqtt) 建立持久会话，同时订阅多个主题，发布消息并搜索收件箱。 |
 
-本文介绍 `main` 分支。安装包包含的功能以[版本发布说明](https://github.com/NootGanYu/KindraAPI/releases)为准。
+本文介绍当前源码的功能。请在[版本发布说明](https://github.com/NootGanYu/KindraAPI/releases)中核对安装包版本，标注为 Pre-release 的版本供试用。
+
+### 在大型 API 项目中工作
+
+- 左上角搜索框支持接口名称、URL 和请求方法。选择「仅接口」时仍会显示匹配接口所在的目录。清空关键词后恢复搜索前的目录展开状态和滚动位置。
+- 调试大 JSON 时，编辑器按可见区域显示内容。在「美化」或「原生」视图搜索响应，按 Enter 跳到下一项，按 Shift + Enter 返回上一项。一次最多显示 5,000 个匹配，可输入更具体的关键词定位后面的内容。
+- 「复制响应体」和「下载响应」使用应用保留的原文。实时响应超过 2 MiB 时请留意截断提示。设计页可以滚动到末尾编辑字段说明，修改完整内容时使用「示例」或「Raw编辑」。
+
+试用版和正式版默认使用同一份本地数据。切换前请保存工作、完全退出应用并备份重要项目。Windows 用户可以把 ZIP 解压到独立目录运行，避免替换已安装的程序。需要隔离数据时，可在启动前将 `KINDRAAPI_USER_DATA` 设为单独的空目录。
 
 ## 技术栈
 
-Electron 45 · electron-vite 6 · React 18 · Ant Design 5 · Zustand 5 · postman-runtime · TypeScript
+Electron 45 · electron-vite 6 · React 18 · Ant Design 5 · Zustand 5 · postman-runtime · TypeScript · Rust (Node-API)
 
 ## 环境要求
 
@@ -131,9 +139,57 @@ npm run smoke       # 端到端冒烟测试
 npm run demo        # 本地演示 HTTP 服务
 ```
 
+### API 搜索和大 JSON 性能回归
+
+先运行 `npm run build`，再执行 `npm run test:api-performance`。测试会在独立的 Electron 数据目录创建 5,000 个接口，用本机回环服务返回模拟数据，检查中文搜索、清空后恢复目录、调试与设计切换、末尾字段编辑、全文搜索、复制和下载。
+
+```bash
+npm run test:api-performance -- --bench              # 预热后测量 20 次
+npm run test:api-performance -- --bench --tree-1500  # 单测 1,500 个接口的搜索
+npm run test:api-performance -- --bench --packaged   # 运行 release 下已解包的 Windows x64 或 macOS arm64 应用
+```
+
+计时从输入或点击事件开始，到第二次动画帧回调结束，输出中位数和第 95 百分位，单位为毫秒。对比前后版本时请使用同一台机器、窗口大小和数据规模。
+
+### Rust 原生模块
+
+普通开发可以只用 TypeScript。要启用原生模块，请安装稳定版 Rust 和对应平台的编译工具（macOS 使用 Xcode Command Line Tools，Windows 使用 MSVC C++ Build Tools 和 Windows SDK），再执行以下命令。
+
+```bash
+npm run build:native                 # 构建并验证两个原生模块和 MCP 程序，重启开发应用后生效
+npm run test:mqtt-history            # 对照历史列表、游标、详情和旧分片回退
+npm run test:mqtt-history -- --bench # 比较不同数据量的查询耗时
+npm run test:mqtt-export             # 在隔离的 Electron 实例中验证导出
+npm run test:mqtt-export -- --bench  # 加测 1 万条消息的耗时和文件内容
+npm run test:json-fields             # 对照字段、Schema 和兼容回退
+npm run test:json-fields -- --bench  # 加测不同规模的数组和宽对象
+npm run test:mcp-stdio               # 对照 Rust 和 Node 的 stdio 通信
+npm run test:mcp-stdio -- --bench    # 加测启动、工具调用和常驻内存
+```
+
+#### MQTT 消息读取和导出
+
+最近消息列表、MCP 游标拉取和单条详情共用一个读取入口。候选分片合计达到 1 MiB 时，Rust 在后台筛选，TypeScript 负责生成预览。较小的查询直接用 TypeScript。设置 `KINDRA_MQTT_READ=typescript` 可关闭原生读取，设置 `KINDRA_MQTT_READ=rust` 可忽略大小阈值并在模块加载失败时报错。两种模式均保留旧数据兼容处理。
+
+单连接 CSV 和 JSONL 导出使用 [Rust 模块](rust/mqtt-export/README.md)。主进程在点击导出时固定消息范围，后台线程读取、排序，在用户选定文件后写入并原子替换目标。多连接导出、配置和连接日志仍由 TypeScript 处理。
+
+原生模块不可用或历史数据需要 JavaScript 的序列化规则时，应用自动使用 TypeScript。可在启动前设置环境变量 `KINDRA_MQTT_EXPORT=typescript` 强制回退，或设置 `KINDRA_MQTT_EXPORT=rust` 让模块加载失败直接报错。两种设置都保留旧数据兼容处理。
+
+#### JSON 字段和 OpenAPI Schema
+
+主进程在 OpenAPI 导出、MCP 和 Agent 文档检查、数据字典提取接口字段时使用[字段推导模块](rust/json-fields/README.md)。默认仅在原文至少有 8,192 个 UTF-16 码元，且看起来包含多个相邻对象的数组时尝试 Rust。其他输入、缺少模块或需要兼容处理的情况自动使用 TypeScript。编辑器、HTML 和 Markdown 文档继续使用共享的 TypeScript 实现。
+
+启动前设置 `KINDRA_JSON_FIELDS=typescript` 可以关闭原生字段推导。设置 `KINDRA_JSON_FIELDS=rust` 可跳过大小和形状筛选并暴露模块加载错误，便于验证。两种模式都保留数据兼容处理。
+
+#### MCP 客户端入口
+
+[kindra-mcp](rust/mcp-stdio/README.md) 是可直接启动的本地程序。设置页优先给出程序的绝对路径和空参数列表。开发环境未构建该程序或找不到可执行文件时，设置页会生成使用 Node.js 的兼容配置。已有客户端仍可使用原来的 `node mcp-stdio.cjs` 配置。要切换到内置程序，请从设置页重新复制配置，保留自己添加的默认项目、环境等变量，然后让客户端重新连接。移动应用后也请更新启动路径。
+
 ## 打包
 
 打包使用 [electron-builder](https://www.electron.build/)，配置见 `electron-builder.yml`，产物输出到 `release/`。
+
+在目标系统上打包时会自动编译原生模块和 MCP 程序。若在 macOS 上打 Windows 包，先在 Windows x64 上用同一份源码运行 `npm run build:native`，再复制整个 `resources/native/win32-x64/` 目录到打包机的相同位置。打包时会核对源码、目标平台和产物的摘要。打包完成后，在目标系统运行 `npm run test:native-package` 可用隔离数据验证应用内的 MQTT 导出、数据字典字段提取、OpenAPI Schema、MCP 配置与工具调用。原来的 `npm run test:mqtt-package` 也会执行同一套检查。
 
 ### macOS
 
@@ -205,7 +261,7 @@ MQTT 独立于接口树、环境变量、文档分享、OpenAPI 和 HTTP 发送�
 
 ## 用 Agent 维护接口文档
 
-按[接入 MCP](#接入-mcp)完成配置并开启写入权限。仓库根目录的 [`mcp-stdio.cjs`](mcp-stdio.cjs) 将客户端的 stdio 调用转发给仅监听本机回环地址的 TCP 服务。安装包的资源目录也包含这个桥接文件。
+按[接入 MCP](#接入-mcp)完成配置并开启写入权限。内置程序和兼容脚本 [`mcp-stdio.cjs`](mcp-stdio.cjs) 都将客户端的 stdio 调用转发给仅监听本机回环地址的桌面端 TCP 服务。工具执行和项目、写入、执行权限检查均由桌面端完成。
 
 让 Agent 用 `list_projects` 获取已授权的项目 ID，再调用 `upsert_api`。下例先写入订单详情的请求参数和响应字段规则。重复提交同一个 `source_key` 会更新原接口，也可以直接指定已有的 `target_id`。
 

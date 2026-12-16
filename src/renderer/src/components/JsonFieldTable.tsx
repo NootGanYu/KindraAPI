@@ -3,6 +3,7 @@ import { RULE_KEYS } from '@shared/fieldRules'
 import { useTargetEditLock } from './TargetEditScope'
 import { jsonTypeClass } from './jsonTypeStyles'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual'
 import {
   App as AntApp,
   Button,
@@ -187,6 +188,46 @@ function ValueCell({
   )
 }
 
+/** The compact design table only edits metadata. Keep the focused row (including
+ * its dropdowns, rename input and drag source) alive outside the visible range. */
+function DesignRows({ rows, scroll, render }: {
+  rows: JsonFieldRow[]
+  scroll: React.RefObject<HTMLDivElement>
+  render: (row: JsonFieldRow) => JSX.Element
+}): JSX.Element {
+  const [pinned, setPinned] = useState<string>()
+  const virtual = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scroll.current,
+    getItemKey: index => rows[index].pointer,
+    estimateSize: () => 38,
+    scrollMargin: 36, // .json-root-row above the window
+    overscan: 3,
+    rangeExtractor: range => {
+      const indices = defaultRangeExtractor(range)
+      const active = pinned ? rows.findIndex(row => row.pointer === pinned) : -1
+      if (active >= 0 && !indices.includes(active)) {
+        if (active < range.startIndex) indices.unshift(active)
+        else indices.push(active)
+      }
+      return indices
+    }
+  })
+  return (
+    <div style={{ position: 'relative', height: virtual.getTotalSize() }}>
+      {virtual.getVirtualItems().map(item => {
+        const row = rows[item.index]
+        return <div key={row.pointer} data-index={item.index} ref={virtual.measureElement}
+          onFocusCapture={() => setPinned(row.pointer)}
+          onPointerDownCapture={() => setPinned(row.pointer)}
+          style={{ position: 'absolute', left: 0, right: 0, top: item.start - virtual.options.scrollMargin }}>
+          {render(row)}
+        </div>
+      })}
+    </div>
+  )
+}
+
 export default function JsonFieldTable({
   raw,
   docs,
@@ -202,7 +243,8 @@ export default function JsonFieldTable({
   const bodyLabel = context === 'response' ? '响应体' : '请求体'
   const requiredLabel = context === 'response' ? '必有' : '必填'
   const docsReadOnly = mode === 'debug' || valuesReadOnly
-  const result = useMemo(() => buildFieldRows(raw, docs), [raw, docs])
+  const table = useRef<HTMLDivElement>(null)
+  const result = useMemo(() => buildFieldRows(raw, docs, compact ? 'metadata' : 'rows'), [raw, docs, compact])
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const initialized = useRef(false)
   const [addOpen, setAddOpen] = useState(false)
@@ -494,6 +536,133 @@ export default function JsonFieldTable({
     )
   }
 
+  const renderRow = (row: JsonFieldRow): JSX.Element => {
+    const items = valuesReadOnly || docsReadOnly ? [] : menuItems(row)
+    return (
+      <div
+        className={`json-field-row${row.orphan ? ' is-orphan' : ''}${
+          row.docOnly ? ' is-doc-only' : ''
+        }`}
+        key={row.pointer}
+        onDragOver={event => { if (dragging.current && context === 'response') event.preventDefault() }}
+        onDrop={event => { if (dragging.current) { event.preventDefault(); moveField(dragging.current, row.pointer); dragging.current = null } }}
+      >
+        <div className="json-field-cell json-field-name">
+          <span style={{ paddingLeft: row.depth * 16, display: 'flex', alignItems: 'center', gap: 4, flex: 1 }}>
+            {compact && context === 'response' && !docsReadOnly && <span className="json-drag-handle" draggable title="拖拽调整同级顺序" aria-label={`拖拽字段 ${row.path}`}
+              onDragStart={event => { dragging.current = row.pointer; event.dataTransfer.setData('text/plain', row.pointer); event.dataTransfer.effectAllowed = 'move' }}
+              onDragEnd={() => { dragging.current = null }}><HolderOutlined /></span>}
+            {row.hasChildren ? (
+              <button className="field-expand" onClick={() => toggle(row.pointer)}>
+                {collapsed.has(row.pointer) ? (
+                  <RightOutlined style={{ fontSize: 9 }} />
+                ) : (
+                  <DownOutlined style={{ fontSize: 9 }} />
+                )}
+              </button>
+            ) : (
+              <span className="field-expand-placeholder" />
+            )}
+            {renaming === row.pointer ? <Input size="small" autoFocus variant="borderless" className="json-field-rename" aria-label={`字段名称 ${row.path}`} value={fieldName}
+              onChange={event => setFieldName(event.target.value)} onBlur={() => renameField(row)} onPressEnter={() => renameField(row)}
+              onKeyDown={event => { if (event.key === 'Escape') { renamingRef.current = null; setRenaming(null) } }} /> :
+              compact && context === 'response' && !docsReadOnly && row.name !== '[]' ? <button className="mono json-field-name-button" title={row.path || row.name}
+                onClick={() => { setFieldName(row.name); renamingRef.current = row.pointer; setRenaming(row.pointer) }}>{row.name}</button> :
+              <span className="mono" title={row.path || row.name}>{row.name}</span>}
+            {compact && (row.type === 'object' || row.type === 'array') && !docsReadOnly && <button className="json-add-child"
+              aria-label={`添加子字段 ${row.path}`} onClick={() => openAdd(row.type === 'array' ? `${row.path}[]` : row.path)}><PlusOutlined /></button>}
+            {compact && context === 'response' && !['object', 'array'].includes(row.type) && !docsReadOnly && row.name !== '[]' && <button className="json-add-child"
+              aria-label={`添加相邻字段 ${row.path}`} title="添加相邻节点" onClick={() => openAdd(result.rows.find(item => item.pointer === row.parent)?.path ?? '', row.pointer)}><PlusOutlined /></button>}
+            {row.orphan ? <Tag color="warning">孤立</Tag> : null}
+            {row.docOnly ? <Tag>仅文档</Tag> : null}
+            {row.wildcard ? <Tag>数组元素</Tag> : null}
+          </span>
+        </div>
+        {!compact && <div className="json-field-cell json-field-value">
+          <ValueCell
+            row={row}
+            readOnly={valuesReadOnly}
+            canEditMissing={!valuesReadOnly}
+            onCommit={(value) => commitValue(row, value)}
+          />
+        </div>}
+        <div className="json-field-cell json-field-type">
+          <Select
+            size="small"
+            variant="borderless"
+            style={{ flex: 1, minWidth: 0 }}
+            value={compact ? row.type : row.typeOverridden ? row.type : '__auto__'}
+            disabled={valuesReadOnly || docsReadOnly}
+            options={TYPE_OPTIONS.map((option) =>
+              option.value === '__auto__'
+                ? { ...option, label: `自动（${row.inferred}${row.mixed ? '/mixed' : ''}）` }
+                : { ...option, label: <span className={jsonTypeClass(option.value)}>{option.label}</span> }
+            )}
+            onChange={(value) =>
+              updateDoc(row.pointer, {
+                type: value === '__auto__' ? undefined : (value as JsonFieldType)
+              })
+            }
+          />
+          {row.typeMismatch ? (
+            <Tooltip title="声明的类型与当前值不一致">
+              <WarningOutlined style={{ color: '#c08a2e', fontSize: 12 }} />
+            </Tooltip>
+          ) : null}
+        </div>
+        <div className="json-field-cell json-field-required">
+          {compact ? <>
+            <Tooltip title={`${requiredLabel}：${row.doc?.required === undefined ? '待补充' : row.required ? '是' : '否'}`}><button
+              className={`field-flag${row.required ? ' active' : ''}`} aria-label={`${requiredLabel} ${row.path}`} disabled={docsReadOnly}
+              aria-pressed={row.doc?.required === undefined ? 'mixed' : row.required}
+              onClick={() => updateDoc(row.pointer, { required: !row.required })}>*</button></Tooltip>
+            <Tooltip title={`可为 null：${row.doc?.nullable === undefined ? '待补充' : row.doc.nullable ? '是' : '否'}`}><button
+              className={`field-flag${row.doc?.nullable ? ' active' : ''}`} aria-label={`可空 ${row.path}`} disabled={docsReadOnly}
+              aria-pressed={row.doc?.nullable === undefined ? 'mixed' : row.doc.nullable}
+              onClick={() => updateDoc(row.pointer, { nullable: !row.doc?.nullable })}>N</button></Tooltip>
+          </> : <Checkbox
+            disabled={valuesReadOnly || docsReadOnly}
+            indeterminate={row.doc?.required === undefined}
+            checked={row.required}
+            onChange={(event) => updateDoc(row.pointer, { required: event.target.checked })}
+          />}
+        </div>
+        <div className="json-field-cell json-field-desc">
+          <Input.TextArea
+            variant="borderless"
+            autoSize={{ minRows: 1, maxRows: 4 }}
+            disabled={valuesReadOnly || docsReadOnly}
+            value={row.description}
+            placeholder="字段含义"
+            onChange={(event) => updateDoc(row.pointer, { description: event.target.value })}
+          />
+        </div>
+        <div className="json-field-cell json-field-actions" style={{ minWidth: 80 }}>
+          {docsReadOnly ? null : (
+            <>
+              <FieldRulesEditor compact={compact} value={{ ...row.doc, type: row.type }} disabled={valuesReadOnly} onChange={rules => updateDoc(row.pointer, rules as Partial<FieldDoc>)} />
+              {compact && context === 'response' && <button className="json-field-remove" aria-label={`删除字段 ${row.path}`} title="删除字段"
+                disabled={row.name === '[]' && !row.docOnly} onClick={() => row.docOnly ? onChangeDocs(removeDocTree(docs, row.pointer)) : confirmDeleteRaw(row)}><DeleteOutlined /></button>}
+              {items.length > 0 ? (
+                <Dropdown
+                  trigger={['click']}
+                  menu={{
+                    items,
+                    onClick: ({ key }) => handleMenu(row, key)
+                  }}
+                >
+                  <button className="param-delete" title="更多操作">
+                    <MoreOutlined style={{ fontSize: 13 }} />
+                  </button>
+                </Dropdown>
+              ) : null}
+            </>
+          )}
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className={`json-field-panel${compact ? ' json-field-compact' : ''}${docsReadOnly ? ' json-field-panel--readonly' : ''}`}>
       <div className="json-field-toolbar">
@@ -522,7 +691,7 @@ export default function JsonFieldTable({
         </div>
       ) : null}
 
-      <div className="json-field-table">
+      <div className="json-field-table" ref={table}>
         {compact && <div className="json-root-row">
           <button aria-label="展开或收起根节点" className="field-expand" onClick={() => toggle('')}>
             {collapsed.has('') ? <RightOutlined /> : <DownOutlined />}
@@ -554,132 +723,9 @@ export default function JsonFieldTable({
           <div className="json-field-cell json-field-actions" />
         </div>
 
-        {(compact && collapsed.has('') ? [] : visibleRows).map((row) => {
-          const items = valuesReadOnly || docsReadOnly ? [] : menuItems(row)
-          return (
-            <div
-              className={`json-field-row${row.orphan ? ' is-orphan' : ''}${
-                row.docOnly ? ' is-doc-only' : ''
-              }`}
-              key={row.pointer}
-              onDragOver={event => { if (dragging.current && context === 'response') event.preventDefault() }}
-              onDrop={event => { if (dragging.current) { event.preventDefault(); moveField(dragging.current, row.pointer); dragging.current = null } }}
-            >
-              <div className="json-field-cell json-field-name">
-                <span style={{ paddingLeft: row.depth * 16, display: 'flex', alignItems: 'center', gap: 4, flex: 1 }}>
-                  {compact && context === 'response' && !docsReadOnly && <span className="json-drag-handle" draggable title="拖拽调整同级顺序" aria-label={`拖拽字段 ${row.path}`}
-                    onDragStart={event => { dragging.current = row.pointer; event.dataTransfer.setData('text/plain', row.pointer); event.dataTransfer.effectAllowed = 'move' }}
-                    onDragEnd={() => { dragging.current = null }}><HolderOutlined /></span>}
-                  {row.hasChildren ? (
-                    <button className="field-expand" onClick={() => toggle(row.pointer)}>
-                      {collapsed.has(row.pointer) ? (
-                        <RightOutlined style={{ fontSize: 9 }} />
-                      ) : (
-                        <DownOutlined style={{ fontSize: 9 }} />
-                      )}
-                    </button>
-                  ) : (
-                    <span className="field-expand-placeholder" />
-                  )}
-                  {renaming === row.pointer ? <Input size="small" autoFocus variant="borderless" className="json-field-rename" aria-label={`字段名称 ${row.path}`} value={fieldName}
-                    onChange={event => setFieldName(event.target.value)} onBlur={() => renameField(row)} onPressEnter={() => renameField(row)}
-                    onKeyDown={event => { if (event.key === 'Escape') { renamingRef.current = null; setRenaming(null) } }} /> :
-                    compact && context === 'response' && !docsReadOnly && row.name !== '[]' ? <button className="mono json-field-name-button" title={row.path || row.name}
-                      onClick={() => { setFieldName(row.name); renamingRef.current = row.pointer; setRenaming(row.pointer) }}>{row.name}</button> :
-                    <span className="mono" title={row.path || row.name}>{row.name}</span>}
-                  {compact && (row.type === 'object' || row.type === 'array') && !docsReadOnly && <button className="json-add-child"
-                    aria-label={`添加子字段 ${row.path}`} onClick={() => openAdd(row.type === 'array' ? `${row.path}[]` : row.path)}><PlusOutlined /></button>}
-                  {compact && context === 'response' && !['object', 'array'].includes(row.type) && !docsReadOnly && row.name !== '[]' && <button className="json-add-child"
-                    aria-label={`添加相邻字段 ${row.path}`} title="添加相邻节点" onClick={() => openAdd(result.rows.find(item => item.pointer === row.parent)?.path ?? '', row.pointer)}><PlusOutlined /></button>}
-                  {row.orphan ? <Tag color="warning">孤立</Tag> : null}
-                  {row.docOnly ? <Tag>仅文档</Tag> : null}
-                  {row.wildcard ? <Tag>数组元素</Tag> : null}
-                </span>
-              </div>
-              <div className="json-field-cell json-field-value">
-                <ValueCell
-                  row={row}
-                  readOnly={valuesReadOnly}
-                  canEditMissing={!valuesReadOnly}
-                  onCommit={(value) => commitValue(row, value)}
-                />
-              </div>
-              <div className="json-field-cell json-field-type">
-                <Select
-                  size="small"
-                  variant="borderless"
-                  style={{ flex: 1, minWidth: 0 }}
-                  value={compact ? row.type : row.typeOverridden ? row.type : '__auto__'}
-                  disabled={valuesReadOnly || docsReadOnly}
-                  options={TYPE_OPTIONS.map((option) =>
-                    option.value === '__auto__'
-                      ? { ...option, label: `自动（${row.inferred}${row.mixed ? '/mixed' : ''}）` }
-                      : { ...option, label: <span className={jsonTypeClass(option.value)}>{option.label}</span> }
-                  )}
-                  onChange={(value) =>
-                    updateDoc(row.pointer, {
-                      type: value === '__auto__' ? undefined : (value as JsonFieldType)
-                    })
-                  }
-                />
-                {row.typeMismatch ? (
-                  <Tooltip title="声明的类型与当前值不一致">
-                    <WarningOutlined style={{ color: '#c08a2e', fontSize: 12 }} />
-                  </Tooltip>
-                ) : null}
-              </div>
-              <div className="json-field-cell json-field-required">
-                {compact ? <>
-                  <Tooltip title={`${requiredLabel}：${row.doc?.required === undefined ? '待补充' : row.required ? '是' : '否'}`}><button
-                    className={`field-flag${row.required ? ' active' : ''}`} aria-label={`${requiredLabel} ${row.path}`} disabled={docsReadOnly}
-                    aria-pressed={row.doc?.required === undefined ? 'mixed' : row.required}
-                    onClick={() => updateDoc(row.pointer, { required: !row.required })}>*</button></Tooltip>
-                  <Tooltip title={`可为 null：${row.doc?.nullable === undefined ? '待补充' : row.doc.nullable ? '是' : '否'}`}><button
-                    className={`field-flag${row.doc?.nullable ? ' active' : ''}`} aria-label={`可空 ${row.path}`} disabled={docsReadOnly}
-                    aria-pressed={row.doc?.nullable === undefined ? 'mixed' : row.doc.nullable}
-                    onClick={() => updateDoc(row.pointer, { nullable: !row.doc?.nullable })}>N</button></Tooltip>
-                </> : <Checkbox
-                  disabled={valuesReadOnly || docsReadOnly}
-                  indeterminate={row.doc?.required === undefined}
-                  checked={row.required}
-                  onChange={(event) => updateDoc(row.pointer, { required: event.target.checked })}
-                />}
-              </div>
-              <div className="json-field-cell json-field-desc">
-                <Input.TextArea
-                  variant="borderless"
-                  autoSize={{ minRows: 1, maxRows: 4 }}
-                  disabled={valuesReadOnly || docsReadOnly}
-                  value={row.description}
-                  placeholder="字段含义"
-                  onChange={(event) => updateDoc(row.pointer, { description: event.target.value })}
-                />
-              </div>
-              <div className="json-field-cell json-field-actions" style={{ minWidth: 80 }}>
-                {docsReadOnly ? null : (
-                  <>
-                    <FieldRulesEditor compact={compact} value={{ ...row.doc, type: row.type }} disabled={valuesReadOnly} onChange={rules => updateDoc(row.pointer, rules as Partial<FieldDoc>)} />
-                    {compact && context === 'response' && <button className="json-field-remove" aria-label={`删除字段 ${row.path}`} title="删除字段"
-                      disabled={row.name === '[]' && !row.docOnly} onClick={() => row.docOnly ? onChangeDocs(removeDocTree(docs, row.pointer)) : confirmDeleteRaw(row)}><DeleteOutlined /></button>}
-                    {items.length > 0 ? (
-                      <Dropdown
-                        trigger={['click']}
-                        menu={{
-                          items,
-                          onClick: ({ key }) => handleMenu(row, key)
-                        }}
-                      >
-                        <button className="param-delete" title="更多操作">
-                          <MoreOutlined style={{ fontSize: 13 }} />
-                        </button>
-                      </Dropdown>
-                    ) : null}
-                  </>
-                )}
-              </div>
-            </div>
-          )
-        })}
+        {compact && collapsed.has('') ? null : compact && visibleRows.length > 40
+          ? <DesignRows rows={visibleRows} scroll={table} render={renderRow} />
+          : visibleRows.map(renderRow)}
 
         {!compact && result.rows.length === 0 ? (
           <div className="json-field-empty">

@@ -5,10 +5,12 @@ import type {
   MqttConnectionProfile,
   MqttExportResult,
   MqttMessageExportOptions,
-  MqttMessageRecord,
   MqttProfileExportOptions
 } from '@shared/mqtt'
 import * as mqttStore from './store'
+import { encodeMessageBatch } from './messageBatch'
+import { formatMessageRows } from './messageRows'
+import { loadMessageExport } from './nativeExport'
 
 function stamp(): string {
   return new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
@@ -69,64 +71,54 @@ export function buildProfileExport(
   }
 }
 
-function csvCell(value: unknown): string {
-  const text = String(value ?? '')
-  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
+function messageExportName(projectId: string, options: MqttMessageExportOptions): string {
+  const id = options.connection_ids?.[0]
+  const firstName = id ? mqttStore.getProfile(projectId, id)?.name : undefined
+  const prefix = firstName ? `${safeName(firstName)}-` : ''
+  const ext = options.format === 'csv' ? 'csv' : 'jsonl'
+  return `kindraapi-mqtt-messages-${prefix}${stamp()}.${ext}`
 }
 
 export function buildMessageExport(
   projectId: string,
   options: MqttMessageExportOptions
 ): ExportPayload {
-  const ids = options.connection_ids?.length ? options.connection_ids : undefined
-  const records: MqttMessageRecord[] = mqttStore.readAllMessages(projectId, ids)
-  let content: string
-  if (options.format === 'csv') {
-    const header = [
-      'seq',
-      'connection_id',
-      'session_id',
-      'direction',
-      'topic',
-      'payload',
-      'payload_encoding',
-      'payload_bytes',
-      'qos',
-      'retain',
-      'received_at'
-    ]
-    const lines = [header.join(',')]
-    for (const record of records) {
-      lines.push(
-        [
-          record.seq,
-          record.connection_id,
-          record.session_id,
-          record.direction,
-          record.topic,
-          record.payload,
-          record.payload_encoding,
-          record.payload_bytes,
-          record.qos,
-          record.retain,
-          record.received_at
-        ]
-          .map(csvCell)
-          .join(',')
-      )
-    }
-    content = `${lines.join('\n')}\n`
-  } else {
-    content = records.map((record) => JSON.stringify(record)).join('\n')
-    if (content) content += '\n'
-  }
-  const ext = options.format === 'csv' ? 'csv' : 'jsonl'
-  const firstName = ids?.[0] ? mqttStore.getProfile(projectId, ids[0])?.name : undefined
-  const prefix = firstName ? `${safeName(firstName)}-` : ''
+  const records = mqttStore.readAllMessages(projectId, options.connection_ids)
   return {
-    content,
-    defaultName: `kindraapi-mqtt-messages-${prefix}${stamp()}.${ext}`,
-    count: records.length
+    ...formatMessageRows(records, options.format === 'csv'),
+    defaultName: messageExportName(projectId, options)
+  }
+}
+
+function textSnapshot(payload: ExportPayload) {
+  return {
+    defaultName: payload.defaultName,
+    close() {},
+    writeTo: async (destination: string) => resultForWrite(destination, payload)
+  }
+}
+
+/** Prepare before the save dialog so rotation, incoming messages and cancellation are safe. */
+export async function prepareMessageExport(projectId: string, options: MqttMessageExportOptions) {
+  const ids = options.connection_ids
+  const prepare = Array.isArray(ids) && ids.length === 1 ? loadMessageExport() : undefined
+  if (!prepare) return textSnapshot(buildMessageExport(projectId, options))
+
+  const defaultName = messageExportName(projectId, options)
+  const csv = options.format === 'csv'
+  const snapshot = await prepare(mqttStore.messageShardFiles(projectId, ids))
+  const legacy = snapshot.takeLegacyShards()
+  if (legacy) {
+    snapshot.close()
+    return textSnapshot({ ...encodeMessageBatch(legacy, csv), defaultName })
+  }
+  return {
+    defaultName,
+    close: () => snapshot.close(),
+    async writeTo(destination: string): Promise<MqttExportResult> {
+      const result = await snapshot.writeTo(destination, csv)
+      return { canceled: false, path: destination, count: result.count, bytes: result.bytes }
+    }
   }
 }
 

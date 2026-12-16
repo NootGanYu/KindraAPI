@@ -1,0 +1,12 @@
+[package]
+name = "kindra-mcp"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip", "raw_value"] }
+
+[profile.release]
+strip = "symbols"
+lto = "thin"

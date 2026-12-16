@@ -62,13 +62,14 @@ import * as mqttStore from './mqtt/store'
 import * as mqtt from './mqtt/sessionManager'
 import {
   buildAttemptExport,
-  buildMessageExport,
+  prepareMessageExport,
   buildProfileExport,
   resultForWrite,
   type ExportPayload
 } from './mqtt/export'
 import type {
   MqttConnectionProfile,
+  MqttExportResult,
   MqttLoopOptions,
   MqttMessageExportOptions,
   MqttProfileExportOptions,
@@ -81,16 +82,18 @@ import { createDefaultMqttProfile } from '@shared/mqtt'
 
 async function saveExport(
   defaultName: string,
-  payload: ExportPayload,
+  payload: ExportPayload | ((file: string) => Promise<MqttExportResult>),
   filters: Electron.FileFilter[]
-): Promise<import('@shared/mqtt').MqttExportResult> {
+): Promise<MqttExportResult> {
   const picked = await dialog.showSaveDialog({
     defaultPath: defaultName,
     filters
   })
   if (picked.canceled || !picked.filePath) return { canceled: true }
   try {
-    return resultForWrite(picked.filePath, payload)
+    return typeof payload === 'function'
+      ? await payload(picked.filePath)
+      : resultForWrite(picked.filePath, payload)
   } catch (error) {
     throw new Error(
       `写入文件失败：${error instanceof Error ? error.message : String(error)}`
@@ -509,10 +512,22 @@ export function registerIpc(): void {
   handle('mcp:tools', () => listToolInfos())
   handle('mcp:info:path', () => store.mcpInfoPath())
   handle('mcp:stdio:path', () => {
+    const nativeDir = app.isPackaged
+      ? path.join(process.resourcesPath, 'native')
+      : path.join(app.getAppPath(), 'resources', 'native', `${process.platform}-${process.arch}`)
+    const executable = path.join(nativeDir, process.platform === 'win32' ? 'kindra-mcp.exe' : 'kindra-mcp')
+    try {
+      fs.accessSync(executable, fs.constants.X_OK)
+      if (fs.statSync(executable).isFile()) return executable
+    } catch {
+      // Development without Rust or a missing executable uses the original Node entry.
+    }
     const candidates = app.isPackaged
       ? [path.join(process.resourcesPath, 'mcp-stdio.cjs'), path.join(app.getAppPath(), 'mcp-stdio.cjs')]
       : [path.join(app.getAppPath(), 'mcp-stdio.cjs')]
-    return candidates.find((candidate) => fs.existsSync(candidate)) ?? candidates[0]
+    const script = candidates.find(candidate => fs.existsSync(candidate))
+    if (!script) throw new Error('未找到 MCP 启动程序')
+    return script
   })
 
   // Docs · local share
@@ -716,13 +731,17 @@ export function registerIpc(): void {
   })
   handle(
     'mqtt:messages:export',
-    (projectId: string, options: MqttMessageExportOptions) => {
-      const payload = buildMessageExport(projectId, options)
-      return saveExport(payload.defaultName, payload, [
-        options.format === 'csv'
-          ? { name: 'CSV', extensions: ['csv'] }
-          : { name: 'JSONL', extensions: ['jsonl'] }
-      ])
+    async (projectId: string, options: MqttMessageExportOptions) => {
+      const snapshot = await prepareMessageExport(projectId, options)
+      try {
+        return await saveExport(snapshot.defaultName, snapshot.writeTo, [
+          options.format === 'csv'
+            ? { name: 'CSV', extensions: ['csv'] }
+            : { name: 'JSONL', extensions: ['jsonl'] }
+        ])
+      } finally {
+        snapshot.close()
+      }
     }
   )
 

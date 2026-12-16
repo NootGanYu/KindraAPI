@@ -5,13 +5,14 @@ import path from 'node:path'
 import net from 'node:net'
 import http from 'node:http'
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawnTestBridge } from './helpers/mcp-stdio'
 import * as store from '../src/main/storage/store'
 import { buildFieldRows, buildFieldSchema, fieldDocsFromSchema, mergeFieldDocs, normalizeFieldDocs } from '../src/shared/jsonFields'
 import { createCustomAttribute, createDocSettings, createTarget } from '../src/shared/factories'
 import { startMcpServer, stopMcpServer } from '../src/main/mcp/server'
 import { getDocServiceStatus, startDocServer, stopDocServer } from '../src/main/docs/server'
 import { pickLanAddress } from '../src/shared/lanAddress'
+import { createZip } from '../src/main/docs/zip'
 import { fillResponseExample } from '../src/shared/responseExample'
 
 async function freePort(): Promise<number> {
@@ -196,6 +197,23 @@ async function main(): Promise<void> {
   const orderedDocs = normalizeFieldDocs([{ pointer: '/first', order: 1 }, { pointer: '/second', order: 0 }])!
   assert.deepEqual(buildFieldRows('{"first":1,"second":2}', orderedDocs).rows.map(row => row.name), ['second', 'first'])
   assert.deepEqual(Object.keys(buildFieldSchema('{"first":1,"second":2}', orderedDocs).schema.properties as object), ['second', 'first'])
+  const archive = createZip([
+    { path: '校验/数字.txt', data: '123456789' },
+    { path: 'empty', data: '' },
+    { path: 'bytes.bin', data: Buffer.from([0, 255, 128, 2]) }
+  ])
+  const end = archive.length - 22
+  assert.equal(archive.readUInt32LE(end), 0x06054b50)
+  let central = archive.readUInt32LE(end + 16)
+  for (const expected of [0xcbf43926, 0, 0x4a511296]) {
+    const local = archive.readUInt32LE(central + 42)
+    assert.equal(archive.readUInt32LE(local), 0x04034b50)
+    assert.equal(archive.readUInt32LE(local + 14), expected)
+    assert.equal(archive.readUInt32LE(central), 0x02014b50)
+    assert.equal(archive.readUInt32LE(central + 16), expected)
+    central += 46 + archive.readUInt16LE(central + 28)
+  }
+  assert.equal(central, end)
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'kindra-docs-'))
   app.setPath('userData', userData)
   // 关闭分享页验收窗口后继续跑余下的 MCP 回归，结束时由 main 显式退出。
@@ -205,9 +223,7 @@ async function main(): Promise<void> {
   const config = { ...store.getMcpConfig(), enabled: true, port: await freePort(), allow_write: true, allow_execute: true, allowed_project_ids: [project.project_id] }
   store.saveMcpConfig(config)
   await startMcpServer()
-  const child = spawn(process.execPath, [path.resolve('mcp-stdio.cjs')], {
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', KINDRAAPI_MCP_INFO: store.mcpInfoPath() }, stdio: ['pipe', 'pipe', 'pipe']
-  })
+  const child = spawnTestBridge(store.mcpInfoPath())
   let sequence = 0
   const pending = new Map<number, (value: any) => void>()
   let buffer = ''

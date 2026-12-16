@@ -65,7 +65,8 @@ async function run() {
   console.log('PASS 同名记录可保存、删除取消和确认')
   await panel.getByRole('tab', { name: '系统内置', exact: true }).click()
   await panel.getByText('共 19 条', { exact: true }).waitFor()
-  assert.deepEqual(await panel.locator('.ant-table-header th').allTextContents(), ['参数名称', '参数描述'])
+  // 始终显示滚动条的系统上，Ant Design 会为滚动条额外插入一个表头占位。
+  assert.deepEqual(await panel.locator('.ant-table-header th:not(.ant-table-cell-scrollbar)').allTextContents(), ['参数名称', '参数描述'])
   await panel.getByPlaceholder('搜索参数名称或参数描述').fill('电话')
   assert.equal(await panel.locator('tr.ant-table-row').count(), 2)
   await panel.getByPlaceholder('搜索参数名称或参数描述').fill('')
