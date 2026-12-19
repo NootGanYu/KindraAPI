@@ -924,7 +924,8 @@ function FolderInfo({ target }: { target: Target }): JSX.Element {
   const { message, modal } = AntApp.useApp()
   const targets = useApp((s) => s.targets)
   const openTarget = useApp((s) => s.openTarget)
-  const renameTarget = useApp((s) => s.renameTarget)
+  const patchDraft = useApp((s) => s.patchDraft)
+  const saveTarget = useApp((s) => s.saveTarget)
   const deleteTargets = useApp((s) => s.deleteTargets)
   const [editing, setEditing] = useState(false)
   useTargetEditLock(editing)
@@ -984,7 +985,8 @@ function FolderInfo({ target }: { target: Target }): JSX.Element {
     }
     if (next !== target.name) {
       try {
-        await renameTarget(target.target_id, next)
+        patchDraft(target.target_id, { name: next })
+        await saveTarget(target.target_id)
       } catch (error) {
         message.error((error as Error).message)
       }

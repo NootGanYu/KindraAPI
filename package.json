@@ -1,7 +1,7 @@
 {
   "name": "kindraapi",
   "productName": "KindraAPI",
-  "version": "0.2.18-beta.1",
+  "version": "0.2.18-beta.2",
   "description": "KindraAPI — local-first API client with request history, flow automation and MCP",
   "main": "./out/main/index.js",
   "author": "KindraAPI",
@@ -48,6 +48,8 @@
     "pack:win": "npm run build:native -- win32-x64 && npm run build && electron-builder --win nsis zip --x64",
     "test:debug-runtime": "esbuild scripts/debug-runtime-smoke.ts --bundle --platform=node --format=cjs --packages=external --alias:@shared=./src/shared --outfile=node_modules/.tmp/debug-runtime-smoke.cjs && electron node_modules/.tmp/debug-runtime-smoke.cjs",
     "test:debug-ui": "node scripts/debug-ui-smoke.cjs",
+    "test:api-storage": "esbuild scripts/api-storage-smoke.ts src/main/storage/targetHistoryWorker.ts --bundle --platform=node --format=cjs --packages=external --alias:@shared=./src/shared --outbase=. --entry-names=[name] --outdir=node_modules/.tmp && node node_modules/.tmp/api-storage-smoke.js",
+    "test:api-save-performance": "node scripts/api-save-performance.cjs",
     "test:api-performance": "node scripts/api-performance-smoke.cjs",
     "test:debug-parity": "node scripts/debug-parity-smoke.cjs",
     "test:parameter-inputs": "node scripts/dictionary-input-smoke.cjs",

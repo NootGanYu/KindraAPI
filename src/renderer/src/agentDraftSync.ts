@@ -1,5 +1,5 @@
 import { flushFlowDrafts } from './flowDraftSync'
-import { stableJson, targetDefinition } from '@shared/targetSync'
+import { sameTargetDefinition } from '@shared/targetSync'
 import type { Result } from '@shared/types'
 import { useApp } from './store'
 
@@ -42,14 +42,14 @@ export function connectAgentDraftSync(): () => void {
     }
     if (!event.draft || event.project_id !== state.project?.project_id || !state.drafts[event.target_id]) return
     const current = state.drafts[event.target_id]
-    if (event.previous && stableJson(targetDefinition(current)) !== stableJson(targetDefinition(event.previous))) {
+    if (event.previous && !sameTargetDefinition(current, event.previous)) {
       useApp.setState({ syncNotice: 'Agent 应用期间出现新的人工编辑，已保留人工内容，请重新审阅候选。' })
       return
     }
     projectingMain = true
     try {
       const savedTarget = event.saved_target ?? event.draft.target
-      const remainsDirty = !event.saved_revision || stableJson(targetDefinition(event.draft.target)) !== stableJson(targetDefinition(savedTarget))
+      const remainsDirty = !event.saved_revision || !sameTargetDefinition(event.draft.target, savedTarget)
       const pendingUpdates = { ...state.pendingUpdates }
       if (event.saved_revision) delete pendingUpdates[event.target_id]
       useApp.setState({

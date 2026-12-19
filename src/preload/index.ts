@@ -143,6 +143,7 @@ const api = {
 
   targets: {
     onChanged: (callback: (event: unknown) => void) => subscribe('target:changed', callback),
+    open: (projectId: string, targetId: string) => invoke('target:open', projectId, targetId),
     read: (projectId: string, targetId: string) => invoke('target:read', projectId, targetId),
     saveChecked: (projectId: string, target: unknown, revision: string, operationId: string) =>
       invoke('target:save-checked', projectId, target, revision, operationId),
@@ -181,8 +182,8 @@ const api = {
         invoke('target:versions:list', projectId, targetId),
       get: (projectId: string, targetId: string, versionId: string) =>
         invoke('target:versions:get', projectId, targetId, versionId),
-      restore: (projectId: string, targetId: string, versionId: string) =>
-        invoke('target:versions:restore', projectId, targetId, versionId),
+      restore: (projectId: string, targetId: string, versionId: string, expectedRevision: string) =>
+        invoke('target:versions:restore', projectId, targetId, versionId, expectedRevision),
       tag: (projectId: string, targetId: string, versionId: string, label: string) =>
         invoke('target:versions:tag', projectId, targetId, versionId, label)
     },

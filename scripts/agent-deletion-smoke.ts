@@ -12,6 +12,53 @@ import { callTool } from '../src/main/mcp/tools'
 import { createFlow, createFlowEvent } from '../src/shared/factories'
 import * as store from '../src/main/storage/store'
 import { agentCommands as commands } from '../src/main/agent/service'
+import { saveTools } from '../src/main/agent/skills/save'
+import { createCandidate, saveApprovedApi } from '../src/main/agent/drafts'
+import type { AgentToolContext } from '../src/main/agent/core/registry'
+
+async function checkAgentRecovery(): Promise<void> {
+  const pid = store.createProjectWithDefaults('删除证据').project_id
+  const removeApi = saveTools.find(tool => tool.name === 'delete_api')!.handler
+  const remove = (id: string) => removeApi({ target_id: id, confirm: true }, { projectId: pid } as AgentToolContext)
+  const { target_id: id } = store.createTargetInProject(pid, '0', 'api')
+  const rename = fs.renameSync
+  let blocked = false
+  try {
+    fs.renameSync = (from, to) => {
+      if (String(from).endsWith('.pending') && String(to).endsWith('.json')) {
+        blocked = true
+        throw new Error('删除证据被占用')
+      }
+      rename(from, to)
+    }
+    const result = await remove(id)
+    assert(blocked)
+    assert.equal(store.getTarget(pid, id), null)
+    const record = (result.output as { deletion_id: string }).deletion_id
+    assert(record)
+    fs.renameSync = rename
+    const summary = commands.listProjectCandidates(pid).find(item => item.entity_id === id)
+    assert.equal(summary?.deletion_id, record)
+    assert.equal(summary?.candidate_count, 0)
+    assert.equal(commands.restoreDeletedApiDraft(pid, id, record).target.target_id, id)
+  } finally { fs.renameSync = rename }
+  console.log('PASS committed Agent deletion reports its record despite a locked checkpoint and is reachable without candidates')
+
+  const api = store.createTargetInProject(pid, '0', 'api')
+  const revision = store.readTargetSnapshot(pid, api.target_id).revision
+  const plan = 'saved-before-deletion'
+  const candidate = createCandidate(pid, plan, 'step', api, revision, { description: '已正式保存' })
+  await saveApprovedApi(pid, plan, api.target_id, revision, [candidate.candidate_id])
+  assert(commands.releaseEditorDraft(pid, api.target_id))
+  await remove(api.target_id)
+  const preview = commands.previewTurnUndo(pid, plan)
+  assert(preview.entries[0].deletion_id)
+  assert(!commands.listAgentDrafts(pid).some(draft => draft.target_id === api.target_id))
+  assert.equal(commands.applyTurnUndo(pid, preview.undo_id, preview.review_id, {}).status, 'completed')
+  assert.equal(commands.getDraft(pid, api.target_id).target.description, api.description)
+  assert.equal(store.getTarget(pid, api.target_id), null)
+  console.log('PASS undo preview reads a deleted saved candidate after tab release, explicit undo restores only a draft')
+}
 
 async function main(): Promise<void> {
   if (process.argv[2] === '--restart') {
@@ -34,6 +81,25 @@ async function main(): Promise<void> {
   const flow = createFlow(pid, '删除的流程'); flow.events = [createFlowEvent('wait')]; store.saveFlow(pid, flow)
   const run = await runFlow(pid, { ...flow, events: [] }), originalRun = store.getFlowRun(pid, run.run_id)
   const projectRoot = store.resolveProjectDir(pid)
+  const manual = store.createTargetInProject(pid, '0', 'api')
+  const draft = commands.syncEditorDraft(pid, { ...manual, description: '手工输入' })
+  const removeApi = saveTools.find(tool => tool.name === 'delete_api')!.handler
+  const context = { projectId: pid } as AgentToolContext
+  const locked = path.join(store.getPaths().localRoot, 'projects', pid, 'api_versions', manual.target_id + '.json')
+  const read = fs.readFileSync
+  try {
+    fs.readFileSync = ((...args: Parameters<typeof read>) => {
+      if (args[0] === locked) throw new Error('历史被占用')
+      return read(...args)
+    }) as typeof read
+    assert.throws(() => removeApi({ target_id: manual.target_id, confirm: true }, context), /历史被占用/)
+  } finally { fs.readFileSync = read }
+  assert.deepEqual(commands.getDraft(pid, manual.target_id), draft)
+  assert.equal(commands.listAgentDrafts(pid).length, 0)
+  assert.equal(store.getDeletedObject(pid, 'api', manual.target_id), null)
+  assert.equal(commands.releaseEditorDraft(pid, manual.target_id), true)
+  console.log('PASS rejected Agent deletion leaves a manual editor draft manual and releasable')
+  await checkAgentRecovery()
   execFileSync('git', ['-C', projectRoot, 'init'], { stdio: 'pipe' }); execFileSync('git', ['-C', projectRoot, 'add', '.'], { stdio: 'pipe' })
   const versionsBefore = store.listTargetVersions(pid, target.target_id)
   let flowMode = false, apiPatch: unknown = { description: '候选说明' }
@@ -49,7 +115,21 @@ async function main(): Promise<void> {
     const plan = await commands.proposeEditPlan(pid, { goal: '修改说明', targetId: target.target_id }); await commands.approvePlan(pid, plan.plan_id)
     const candidate = commands.listCandidates(pid, target.target_id)[0]
     const config = { ...store.getMcpConfig(), enabled: true, allow_write: true, allowed_project_ids: [pid] }
-    await callTool('delete_apis', { project_id: pid, target_ids: [folder.target_id], confirm: true }, config)
+    store.saveMcpConfig(config)
+    const rename = fs.renameSync
+    try {
+      fs.renameSync = (from, to) => {
+        if (to === path.join(projectRoot, 'apis', 'index.json')) throw new Error('锁定接口索引')
+        rename(from, to)
+      }
+      assert.throws(() => store.deleteTarget(pid, folder.target_id), /锁定接口索引/)
+    } finally { fs.renameSync = rename }
+    assert.equal(store.getDeletedObject(pid, 'api', target.target_id), null)
+    assert.deepEqual(store.listTargetVersions(pid, target.target_id), versionsBefore)
+    assert.equal(store.getTarget(pid, target.target_id)?.description, '删除前定义')
+    console.log('PASS rolled back deletion keeps the candidate live and publishes no tombstone')
+    const deletedApi = await callTool('delete_apis', { project_id: pid, target_ids: [folder.target_id], confirm: true }, config)
+    assert(deletedApi.ok, deletedApi.ok ? '' : deletedApi.error)
     const summary = commands.listProjectCandidates(pid).find(item => item.entity_id === target.target_id)!
     assert.equal(summary.lifecycle, 'deleted', 'recursive folder deletion retains an explicit deletion tombstone')
     assert.equal(commands.listCandidates(pid, target.target_id)[0].proposal.description, '候选说明')
@@ -71,7 +151,8 @@ async function main(): Promise<void> {
     const fc = commands.listFlowCandidates(pid, flow.flow_id)[0]
     commands.applyFlowCandidate(pid, fc.candidate_id)
     const laterFlow = commands.getFlowDraft(pid, flow.flow_id).flow; laterFlow.description = '人工流程说明'; commands.syncFlowEditorDraft(pid, laterFlow)
-    await callTool('delete_execution_flow', { project_id: pid, flow_id: flow.flow_id, confirm: true }, config)
+    const deletedFlow = await callTool('delete_execution_flow', { project_id: pid, flow_id: flow.flow_id, confirm: true }, config)
+    assert(deletedFlow.ok, deletedFlow.ok ? '' : deletedFlow.error)
     assert.equal(commands.listProjectCandidates(pid).find(i => i.entity_id === flow.flow_id)!.lifecycle, 'deleted')
     commands.rejectFlowCandidate(pid, fc.candidate_id)
     const restoredFlow = commands.restoreFlowCandidate(pid, fc.candidate_id)

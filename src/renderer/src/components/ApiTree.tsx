@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { App as AntApp, Button, Dropdown, Input, Modal, Popover, Tooltip, Tree } from 'antd'
+import { App as AntApp, Button, Dropdown, Input, Popover, Tooltip, Tree } from 'antd'
 import type { DataNode } from 'antd/es/tree'
-import type { InputRef, MenuProps } from 'antd'
+import type { MenuProps } from 'antd'
 import {
   ApiOutlined,
   ArrowsAltOutlined,
@@ -34,10 +34,11 @@ import {
 } from '@ant-design/icons'
 import type { TargetSummary, TargetTransferMode } from '@shared/types'
 import { methodColor, methodLabel } from '@shared/httpMethods'
-import { useApp } from '../store'
+import { beginTreeEdit, useApp, type TreeEdit } from '../store'
 import { getProjectSession, setTreeExpanded, setTreeScrollTop } from '../session'
 import { useRefreshFeedback } from '../useRefreshFeedback'
-import ApiDescriptionDialog from './ApiDescriptionDialog'
+import TreeEditDialog from './TreeEditDialog'
+import { TargetEditScope } from './TargetEditScope'
 
 interface Props {
   onCreate: (parentId: string, type: 'folder' | 'api') => Promise<void>
@@ -128,8 +129,6 @@ function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Props): JSX.Elemen
   const activeId = useApp((s) => s.activeId)
   const openTarget = useApp((s) => s.openTarget)
   const reloadTargets = useApp((s) => s.reloadTargets)
-  const renameTarget = useApp((s) => s.renameTarget)
-  const describeTarget = useApp((s) => s.describeTarget)
   const reorderTargets = useApp((s) => s.reorderTargets)
   const [keyword, setKeyword] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
@@ -151,10 +150,9 @@ function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Props): JSX.Elemen
   // Keep the very first render bounded, before ResizeObserver reports the panel size.
   const [treeHeight, setTreeHeight] = useState(400)
   const [newOpen, setNewOpen] = useState(false)
-  const [renaming, setRenaming] = useState<TargetSummary | null>(null)
-  const [renameValue, setRenameValue] = useState('')
-  const renameInput = useRef<InputRef>(null)
-  const [describing, setDescribing] = useState<TargetSummary | null>(null)
+  const [editing, setEditing] = useState<(TreeEdit & { field: 'name' | 'description' }) | null>(null)
+  const editRequest = useRef(0)
+  useEffect(() => () => { editRequest.current++ }, [projectId])
   const [selectedKeys, setSelectedKeys] = useState<string[]>(() => (activeId ? [activeId] : []))
   const [dropHint, setDropHint] = useState<DropHint | null>(null)
   const [dragging, setDragging] = useState(false)
@@ -410,24 +408,13 @@ function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Props): JSX.Elemen
     })
   }
 
-  const openRename = (item: TargetSummary): void => {
-    setRenaming(item)
-    setRenameValue(item.name)
-  }
-
-  const submitRename = async (): Promise<void> => {
-    if (!renaming) return
-    const name = renameValue.trim()
-    if (!name) {
-      message.warning('名称不能为空')
-      return
-    }
-    try {
-      await renameTarget(renaming.target_id, name)
-      setRenaming(null)
-    } catch (error) {
-      message.error((error as Error).message)
-    }
+  const openEdit = (item: TargetSummary, field: 'name' | 'description'): void => {
+    const request = ++editRequest.current
+    void beginTreeEdit(item.target_id).then(edit => {
+      if (request === editRequest.current && edit.projectId === projectId) setEditing({ ...edit, field })
+    }).catch((error: Error) => {
+      if (request === editRequest.current) message.error(error.message)
+    })
   }
 
   const toggleCollapse = (): void => {
@@ -615,12 +602,12 @@ function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Props): JSX.Elemen
           icon: <CopyOutlined />,
           onClick: () => onTransfer(item, 'copy')
         },
-        { key: 'edit', label: '编辑', icon: <EditOutlined />, onClick: () => openRename(item) },
+        { key: 'edit', label: '编辑', icon: <EditOutlined />, onClick: () => openEdit(item, 'name') },
         {
           key: 'describe',
           label: '编辑说明',
           icon: <FileMarkdownOutlined />,
-          onClick: () => setDescribing(item)
+          onClick: () => openEdit(item, 'description')
         },
         { type: 'divider' as const },
         { key: 'delete', label: '删除', icon: <DeleteOutlined />, danger: true, onClick: () => handleDelete(item) }
@@ -646,7 +633,7 @@ function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Props): JSX.Elemen
         icon: <CopyOutlined />,
         onClick: () => onTransfer(item, 'copy')
       },
-      { key: 'edit', label: '编辑', icon: <EditOutlined />, onClick: () => openRename(item) },
+      { key: 'edit', label: '编辑', icon: <EditOutlined />, onClick: () => openEdit(item, 'name') },
       { type: 'divider' as const },
       { key: 'delete', label: '删除', icon: <DeleteOutlined />, danger: true, onClick: () => handleDelete(item) }
     ]
@@ -659,7 +646,7 @@ function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Props): JSX.Elemen
     return (
       <div
         className={`tree-node${hint ? ` is-drop-${hint}` : ''}`}
-        onDoubleClick={() => openRename(item)}
+        onDoubleClick={() => openEdit(item, 'name')}
       >
         {item.target_type === 'folder' ? (
           <FolderOutlined style={{ color: '#a58a58', fontSize: 14 }} />
@@ -678,7 +665,16 @@ function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Props): JSX.Elemen
               />
             </Dropdown>
           ) : null}
-          <Dropdown menu={{ items: rowMenu(item) }} trigger={['click']}>
+          <Dropdown
+            menu={{
+              items: rowMenu(item),
+              onClick: ({ key, domEvent }) => {
+                // 菜单是 Portal，编辑动作冒泡到树节点会额外打开标签并抢走焦点。
+                if (key === 'edit' || key === 'describe') domEvent.stopPropagation()
+              }
+            }}
+            trigger={['click']}
+          >
             <Button
               size="small"
               type="text"
@@ -849,36 +845,11 @@ function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Props): JSX.Elemen
         )}
       </div>
 
-      <ApiDescriptionDialog
-        open={describing !== null}
-        value={describing?.description ?? ''}
-        onClose={() => setDescribing(null)}
-        onCommit={(html) => {
-          if (!describing) return
-          const id = describing.target_id
-          setDescribing(null)
-          void describeTarget(id, html).catch((error: Error) => message.error(error.message))
-        }}
-      />
-
-      <Modal
-        title="编辑"
-        open={renaming !== null}
-        okText="确定"
-        cancelText="取消"
-        onOk={() => void submitRename()}
-        onCancel={() => setRenaming(null)}
-        afterOpenChange={(open) => { if (open) renameInput.current?.focus({ cursor: 'all' }) }}
-        destroyOnClose
-      >
-        <Input
-          ref={renameInput}
-          value={renameValue}
-          placeholder="名称"
-          onChange={(event) => setRenameValue(event.target.value)}
-          onPressEnter={() => void submitRename()}
-        />
-      </Modal>
+      {editing && (
+        <TargetEditScope id={editing.target.target_id}>
+          <TreeEditDialog edit={editing} onClose={() => setEditing(null)} />
+        </TargetEditScope>
+      )}
 
       {dragging && dragGroupSize > 1 ? (
         <div

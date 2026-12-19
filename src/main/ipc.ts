@@ -1,4 +1,5 @@
 import { cancelRelaunch, requestRelaunch } from './appLifecycle'
+import { readEditorTarget } from './agent/drafts'
 import { registerAgentIpc } from './agent/ipc'
 import { agentCommands } from './agent/service'
 import { app, clipboard, dialog, ipcMain, shell } from 'electron'
@@ -177,9 +178,10 @@ export function registerIpc(): void {
 
   handle('target:list', (projectId: string) => store.listTargets(projectId))
   handle('target:get', (projectId: string, targetId: string) => store.getTarget(projectId, targetId))
+  handle('target:open', readEditorTarget)
   handle('target:read', (projectId: string, targetId: string) => store.readTargetSnapshot(projectId, targetId))
   handle('target:save-checked', (projectId: string, target: Target, revision: string, operationId: string) =>
-    withTargetChanges('ui', operationId, () => store.saveTargetChecked(projectId, target, revision))
+    withTargetChanges('ui', operationId, () => store.saveEditorTargetChecked(projectId, target, revision))
   )
   handle(
     'target:save-copy',
@@ -275,21 +277,18 @@ export function registerIpc(): void {
     true
   )
   handle('target:versions:list', (projectId: string, targetId: string) =>
-    store.listTargetVersions(projectId, targetId)
+    store.listEditorVersions(projectId, targetId)
   )
   handle('target:versions:get', (projectId: string, targetId: string, versionId: string) =>
     store.getTargetVersion(projectId, targetId, versionId)
   )
-  handle(
-    'target:versions:restore',
-    (projectId: string, targetId: string, versionId: string) =>
-      store.restoreTargetVersion(projectId, targetId, versionId),
-    true
-  )
+  handle('target:versions:restore', store.restoreEditorVersion, true)
   handle(
     'target:versions:tag',
-    (projectId: string, targetId: string, versionId: string, label: string) =>
-      store.tagTargetVersion(projectId, targetId, versionId, label)
+    async (projectId: string, targetId: string, versionId: string, label: string) => {
+      await store.prepareTargetHistory(projectId, targetId)
+      return store.tagTargetVersion(projectId, targetId, versionId, label)
+    }
   )
   handle(
     'target:codegen:curl',

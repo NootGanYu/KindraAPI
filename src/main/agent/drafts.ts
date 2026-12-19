@@ -9,8 +9,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
 import type { Target } from '@shared/types'
+import type { DeletedObject } from '@shared/agentDeletion'
 import type { AgentCandidate, AgentDraft, AgentDraftEvent, AgentCandidateMerge, AgentConflictChoice, ProjectCandidateSummary } from '@shared/agentDraft'
-import { stableJson, targetDefinition, preserveCaseRuns } from '@shared/targetSync'
+import { stableJson, targetDefinition, preserveCaseRuns, sameTargetDefinition, type EditorTarget } from '@shared/targetSync'
 import * as store from '../storage/store'
 import { agentRoot, readLocal, writeLocal } from './store'
 
@@ -29,10 +30,32 @@ function file(pid: string, folder: string, id: string): string {
   return path.join(projectDir(pid), folder, `${id}.json`)
 }
 export const draftSignature = (target: Target): string => stableJson(targetDefinition(target))
+function existingDraft(pid: string, id: string): AgentDraft | undefined {
+  return readLocal<AgentDraft | null>(file(pid, 'drafts', id), null) ?? mirrors.get(`${pid}:${id}`)
+}
+
+/** Opening a tab needs the saved baseline and only an Agent-owned override. */
+export function readEditorTarget(pid: string, id: string): EditorTarget {
+  const snapshot = store.readTargetSnapshot(pid, id)
+  const draft = snapshot.target?.target_type === 'api' ? existingDraft(pid, id) : undefined
+  return { snapshot, agentDraft: draft?.agent_owned ? { target: draft.target, baseRevision: draft.base_revision } : null }
+}
+
 export function getDraft(pid: string, id: string): AgentDraft {
-  const stored = readLocal<AgentDraft | null>(file(pid, 'drafts', id), null)
-  const mirror = mirrors.get(`${pid}:${id}`)
-  if (stored || mirror) return structuredClone(stored ?? mirror!)
+  const stored = existingDraft(pid, id)
+  return stored ? structuredClone(stored) : savedDraft(pid, id)
+}
+
+/** 撤销预览只读删除证据，确认撤销时才恢复本地草稿。 */
+export function readApiUndoDraft(
+  pid: string, id: string, deletion: DeletedObject | null
+): Pick<AgentDraft, 'target' | 'base_revision' | 'new_object'> {
+  if (deletion?.kind !== 'api') return getDraft(pid, id)
+  const local = existingDraft(pid, id) ?? deletion.draft
+  return local ? structuredClone(local) : { target: deletion.snapshot, base_revision: null }
+}
+
+function savedDraft(pid: string, id: string): AgentDraft {
   const snapshot = store.readTargetSnapshot(pid, id)
   if (!snapshot.target || snapshot.target.target_type !== 'api') throw new Error('接口不存在')
   return { project_id: pid, target_id: id, target: snapshot.target, base_revision: snapshot.revision, agent_owned: false, updated_at: new Date().toISOString() }
@@ -44,16 +67,18 @@ function persistDraft(draft: AgentDraft): void {
 }
 export function syncEditorDraft(pid: string, target: Target, baseRevision?: string | null): AgentDraft {
   if (target.project_id !== pid || target.target_type !== 'api') throw new Error('草稿项目或类型不符')
-  const draft = getDraft(pid, target.target_id)
-  draft.target = structuredClone(target)
+  const previous = existingDraft(pid, target.target_id) ?? savedDraft(pid, target.target_id)
+  const draft = structuredClone({ ...previous, target })
   if (!draft.agent_owned && baseRevision !== undefined) {
     if (baseRevision !== null && typeof baseRevision !== 'string') throw new Error('草稿基线无效')
     draft.base_revision = baseRevision
   }
-  const saved = store.readTargetSnapshot(pid, target.target_id)
-  if (draft.agent_owned && !listCandidates(pid, target.target_id).some(candidate => candidate.status === 'conflict') && saved.target && draftSignature(saved.target) === draftSignature(target)) {
-    draft.agent_owned = false; draft.base_revision = saved.revision; draft.candidate_ids = []
-    fs.rmSync(file(pid, 'drafts', target.target_id), { force: true })
+  if (draft.agent_owned && !listCandidates(pid, target.target_id).some(candidate => candidate.status === 'conflict')) {
+    const saved = store.readTargetSnapshot(pid, target.target_id)
+    if (saved.target && sameTargetDefinition(saved.target, target)) {
+      draft.agent_owned = false; draft.base_revision = saved.revision; draft.candidate_ids = []
+      fs.rmSync(file(pid, 'drafts', target.target_id), { force: true })
+    }
   }
   persistDraft(draft)
   return draft
@@ -76,18 +101,28 @@ export function listCandidates(pid: string, targetId?: string): AgentCandidate[]
 }
 export function listProjectCandidates(pid: string): ProjectCandidateSummary[] {
   const candidates = listCandidates(pid)
-  const apis: ProjectCandidateSummary[] = [...new Set(candidates.map(c => c.target_id))].map(id => {
+  const deleted = store.listDeletedObjects(pid)
+  // Agent 也可以删除没有候选的接口。恢复入口直接使用删除记录，无需先创建草稿。
+  const ids = new Set(candidates.map(c => c.target_id))
+  for (const item of deleted) if (item.kind === 'api') ids.add(item.entity_id)
+  const apis: ProjectCandidateSummary[] = []
+  for (const id of ids) {
     const saved = store.getTarget(pid, id)
-    const tombstone = store.getDeletedObject(pid, 'api', id)
+    const related = candidates.filter(c => c.target_id === id)
+    if (saved && !related.length) continue
+    const tombstone = deleted.find(item => item.kind === 'api' && item.entity_id === id)
     const draft = readLocal<AgentDraft | null>(file(pid, 'drafts', id), null)
-    return { kind: 'api', entity_id: id, name: draft?.target.name ?? saved?.name ?? candidates.find(c => c.target_id === id)!.proposal.name,
-      lifecycle: saved ? 'saved' : tombstone ? 'deleted' : draft?.new_object ? 'uncreated' : 'unavailable', deletion_id: tombstone?.deletion_id, deleted_at: tombstone?.deleted_at, candidate_count: candidates.filter(c => c.target_id === id).length }
-  })
+    apis.push({
+      kind: 'api', entity_id: id, name: draft?.target.name ?? saved?.name ?? tombstone?.snapshot.name ?? related[0].proposal.name,
+      lifecycle: saved ? 'saved' : tombstone ? 'deleted' : draft?.new_object ? 'uncreated' : 'unavailable',
+      deletion_id: tombstone?.deletion_id, deleted_at: tombstone?.deleted_at, candidate_count: related.length
+    })
+  }
   const flows = listFlowCandidates(pid)
   return [...apis, ...[...new Set(flows.map(c => c.flow_id))].map(id => {
     const flowDraft = readLocal<{ new_object?: boolean; flow?: { name?: string } } | null>(file(pid, 'flow-drafts', id), null)
     const savedFlow = store.getFlow(pid, id)
-    const tombstone = store.getDeletedObject(pid, 'flow', id)
+    const tombstone = deleted.find(item => item.kind === 'flow' && item.entity_id === id)
     return {
       kind: 'flow' as const, entity_id: id, name: savedFlow?.name ?? flowDraft?.flow?.name ?? flows.find(c => c.flow_id === id)!.proposal.name,
       lifecycle: savedFlow ? 'saved' as const : tombstone ? 'deleted' as const : flowDraft?.new_object ? 'uncreated' as const : 'unavailable' as const, deletion_id: tombstone?.deletion_id, deleted_at: tombstone?.deleted_at, candidate_count: flows.filter(c => c.flow_id === id).length
@@ -415,13 +450,6 @@ export function commitTurnUndoApi(pid: string, id: string, target: Target, candi
     review(candidate, 'undone', undefined, undefined, { ...candidate.application!, undone: true })
   }
   emit({ project_id: pid, target_id: id, draft, previous })
-}
-
-/** Stage an agent-owned recovery draft so store.deleteTarget keeps a tombstone even for clean objects. */
-export function stageApiDeletionRecovery(pid: string, id: string): void {
-  const draft = getDraft(pid, id)
-  draft.agent_owned = true
-  persistDraft(draft)
 }
 
 /** Remove only Agent-owned in-memory editors after local history is deleted. */

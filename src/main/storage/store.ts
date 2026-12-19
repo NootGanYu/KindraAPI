@@ -1,6 +1,7 @@
 import { isActiveFlowRunStatus } from '@shared/flow'
 import { redactEvidence } from '../flow/evidence'
 import { deletedObjects, retainDeletedObject, publishDeletedObject, settleDeletionCheckpoints } from './deletedObjects'
+import { TargetHistory } from './targetHistory'
 import { recordDataChange } from './dataChanges'
 import { flowSignature, type FlowVersion, type FlowSnapshot, type FlowSaveResult } from '@shared/flowSync'
 import { assertAgentConflictsResolved } from './agentConflicts'
@@ -74,6 +75,7 @@ import { DICT_FIELD_TYPES } from '@shared/types'
 import {
   preserveCaseRuns,
   stableJson,
+  toTargetSummary,
   targetDefinition,
   type TargetSaveOutcome,
   type TargetSnapshot
@@ -139,7 +141,10 @@ function writeJson(file: string, data: unknown): void {
   fs.mkdirSync(path.dirname(file), { recursive: true })
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8')
-  fs.renameSync(tmp, file)
+  try { fs.renameSync(tmp, file) } catch (error) {
+    try { fs.rmSync(tmp, { force: true }) } catch { /* Preserve the original write error. */ }
+    throw error
+  }
 }
 
 function ensureDirs(): void {
@@ -390,23 +395,26 @@ function readTargetIndex(projectId: string): TargetIndex {
   return readJson<TargetIndex>(targetIndexPath(projectId), { project_id: projectId, items: [] })
 }
 
-function writeTargetIndex(projectId: string, index: TargetIndex): void {
-  writeJson(targetIndexPath(projectId), index)
+// 读失败时不能用空树覆盖现有项目，也不能把未知的来源键当成未占用。
+function readTargetIndexForWrite(projectId: string): TargetIndex {
+  let index: TargetIndex
+  try {
+    index = JSON.parse(fs.readFileSync(targetIndexPath(projectId), 'utf8'))
+  } catch (cause) {
+    throw new Error('接口索引无法读取，写入已暂停', { cause })
+  }
+  if (index?.project_id !== projectId || !Array.isArray(index.items)) throw new Error('接口索引异常，写入已暂停')
+  return index
 }
 
-function toSummary(t: Target): TargetSummary {
-  return {
-    target_id: t.target_id,
-    target_type: t.target_type,
-    parent_id: t.parent_id,
-    name: t.name,
-    description: t.description,
-    method: t.method,
-    url: t.url,
-    sort: t.sort,
-    status: t.status,
-    updated_at: t.updated_at
-  }
+function readSourceKey(projectId: string, id: string): string | undefined {
+  const target = getTarget(projectId, id)
+  if (target?.target_id !== id || target.project_id !== projectId) throw new Error('无法核实项目中的接口来源键，请检查接口文件后重试')
+  return target.source_key
+}
+
+function writeTargetIndex(projectId: string, index: TargetIndex): void {
+  writeJson(targetIndexPath(projectId), index)
 }
 
 export function listTargets(projectId: string): TargetSummary[] {
@@ -441,97 +449,46 @@ export function createTargetInProject(
 // API 版本历史（本地作用域，不进入 Git）
 // ---------------------------------------------------------------------------
 
-const MAX_TARGET_VERSIONS = 100
-
-interface TargetVersionFile {
-  target_id: string
-  versions: TargetVersion[]
+function targetHistory(projectId: string, targetId: string): TargetHistory {
+  return new TargetHistory(path.join(
+    localProjectDir(projectId), 'api_versions', `${assertId(targetId, 'target_id')}.json`
+  ))
 }
 
-function targetVersionsPath(projectId: string, targetId: string): string {
-  return path.join(
-    localProjectDir(projectId),
-    'api_versions',
-    `${assertId(targetId, 'target_id')}.json`
-  )
+// Resolve from the main entry. The shared history module can live in a bundled chunk.
+const historyWorker = path.join(__dirname, 'targetHistoryWorker.js')
+
+export function prepareTargetHistory(projectId: string, targetId: string, expectedRevision?: string): Promise<void> {
+  return targetHistory(projectId, targetId).prepareLargeHistory(historyWorker,
+    expectedRevision === undefined ? undefined : () => readTargetSnapshot(projectId, targetId).revision === expectedRevision)
 }
 
-function readTargetVersions(projectId: string, targetId: string): TargetVersionFile {
-  const file = readJson<TargetVersionFile>(targetVersionsPath(projectId, targetId), {
-    target_id: targetId,
-    versions: []
-  })
-  return {
-    target_id: targetId,
-    versions: Array.isArray(file?.versions) ? file.versions : []
-  }
+export async function saveEditorTargetChecked(projectId: string, target: Target, revision: string): Promise<TargetSaveOutcome> {
+  if (revision) await prepareTargetHistory(projectId, target.target_id, revision)
+  return saveTargetChecked(projectId, target, revision)
 }
 
-/** Versions and revisions share the editable-definition boundary; runtime is never versioned. */
-function targetSignature(target: Target): string {
-  return crypto.createHash('sha1').update(stableJson(targetDefinition(target))).digest('hex')
+export async function restoreEditorVersion(
+  projectId: string, targetId: string, versionId: string, expectedRevision: string
+): Promise<Target> {
+  if (!expectedRevision) throw new Error('缺少恢复基线，请重新确认恢复')
+  await prepareTargetHistory(projectId, targetId, expectedRevision)
+  const current = readTargetSnapshot(projectId, targetId)
+  if (!current.target) throw new Error('接口已被删除，无法恢复版本')
+  if (current.revision !== expectedRevision) throw new Error('接口已更新，请检查最新内容并重新确认恢复')
+  return restoreTargetVersion(projectId, targetId, versionId)
 }
 
-function toVersionSummary(version: TargetVersion): TargetVersionSummary {
-  return {
-    version_id: version.version_id,
-    version: version.version,
-    created_at: version.created_at,
-    label: version.label,
-    tagged_at: version.tagged_at,
-    method: version.snapshot?.method,
-    url: version.snapshot?.url,
-    name: version.snapshot?.name
-  }
+export function listEditorVersions(projectId: string, targetId: string): Promise<TargetVersionSummary[]> {
+  return targetHistory(projectId, targetId).listForEditor(historyWorker)
 }
 
-/** 保存时记录版本；内容未变化则不重复记录。 */
-function recordTargetVersion(projectId: string, target: Target): void {
-  if (target.target_type === 'folder') return
-  const file = readTargetVersions(projectId, target.target_id)
-  const signature = targetSignature(target)
-  const newest = file.versions[0]
-  // Recompute old snapshots too, so legacy signatures do not manufacture a migration version.
-  if (newest && targetSignature(newest.snapshot) === signature) {
-    target.version = newest.version
-    return
-  }
-  const version = file.versions.reduce((max, item) => Math.max(max, item.version), 0) + 1
-  target.version = version
-  const snapshot = JSON.parse(JSON.stringify(target)) as Target
-  file.versions.unshift({
-    version_id: createId('v'),
-    version,
-    created_at: new Date().toISOString(),
-    signature,
-    snapshot
-  })
-  let untagged = 0
-  file.versions = file.versions.filter((item) => {
-    if (item.label) return true
-    untagged += 1
-    return untagged <= MAX_TARGET_VERSIONS
-  })
-  writeJson(targetVersionsPath(projectId, target.target_id), file)
+export function listTargetVersions(projectId: string, targetId: string): TargetVersionSummary[] {
+  return targetHistory(projectId, targetId).list()
 }
 
-export function listTargetVersions(
-  projectId: string,
-  targetId: string
-): TargetVersionSummary[] {
-  return readTargetVersions(projectId, targetId).versions.map(toVersionSummary)
-}
-
-export function getTargetVersion(
-  projectId: string,
-  targetId: string,
-  versionId: string
-): TargetVersion | null {
-  return (
-    readTargetVersions(projectId, targetId).versions.find(
-      (item) => item.version_id === versionId
-    ) ?? null
-  )
+export function getTargetVersion(projectId: string, targetId: string, versionId: string): TargetVersion | null {
+  return targetHistory(projectId, targetId).get(versionId)
 }
 
 function cloneJson<T>(value: T): T {
@@ -547,10 +504,31 @@ export function restoreTargetVersion(
   if (!live) throw new Error('接口不存在')
   const found = getTargetVersion(projectId, targetId, versionId)
   if (!found) throw new Error('版本不存在')
+  const snapshot = found.snapshot
+  const sameEntity = snapshot.project_id === projectId && snapshot.target_id === targetId
+  const parents = new Map(readTargetIndexForWrite(projectId).items.map(item => [item.target_id, item]))
+  const reachable = (parentId: string): boolean => {
+    const seen = new Set([targetId])
+    while (parentId !== '0') {
+      const parent = parents.get(parentId)
+      if (!parent || parent.target_type !== 'folder' || seen.has(parentId)) return false
+      seen.add(parentId)
+      parentId = parent.parent_id
+    }
+    return true
+  }
+  const keepLocation = !sameEntity || !reachable(snapshot.parent_id)
+  // A transfer may have cleared a conflicting MCP key or reset a project-specific
+  // server. Never undo those decisions using a snapshot from another entity.
+  const keyClaimed = sameEntity && snapshot.source_key && snapshot.source_key !== live.source_key &&
+    [...parents.keys()].some(id => id !== targetId && readSourceKey(projectId, id) === snapshot.source_key)
   // Restore the whole editable definition, including removed optional fields, while
   // keeping this entity's identity and the latest local runtime results.
   const restored = preserveCaseRuns({
-    ...cloneJson(targetDefinition(found.snapshot)),
+    ...cloneJson(targetDefinition(snapshot)),
+    ...(keepLocation ? { parent_id: reachable(live.parent_id) ? live.parent_id : '0', sort: live.sort } : {}),
+    ...(!sameEntity || keyClaimed ? { source_key: live.source_key } : {}),
+    ...(!sameEntity ? { server_id: live.server_id } : {}),
     target_id: live.target_id,
     project_id: live.project_id,
     target_type: live.target_type,
@@ -566,19 +544,7 @@ export function tagTargetVersion(
   versionId: string,
   label: string
 ): TargetVersionSummary {
-  const file = readTargetVersions(projectId, targetId)
-  const found = file.versions.find((item) => item.version_id === versionId)
-  if (!found) throw new Error('版本不存在')
-  const clean = String(label ?? '').trim().slice(0, 60)
-  if (clean) {
-    found.label = clean
-    found.tagged_at = new Date().toISOString()
-  } else {
-    delete found.label
-    delete found.tagged_at
-  }
-  writeJson(targetVersionsPath(projectId, targetId), file)
-  return toVersionSummary(found)
+  return targetHistory(projectId, targetId).tag(versionId, label)
 }
 
 function uniqueTargetName(projectId: string, parentId: string, base: string): string {
@@ -741,39 +707,84 @@ export function createAgentTargetChecked(projectId: string, target: Target): Tar
   const key = `${projectId}:${target.target_id}`
   approvedAgentCreations.add(key)
   try {
-    const saved = saveTarget(projectId, target)
-    return { status: 'saved', target: saved, revision: targetRevision(saved) }
+    return saveWithRevision(projectId, target)
   } finally { approvedAgentCreations.delete(key) }
 }
 
-export function saveTarget(projectId: string, target: Target): Target {
+function writeTargetDefinition(projectId: string, target: Target, definition: string): void {
   assertAgentConflictsResolved(getPaths().localRoot, projectId, target.target_id)
   const localDraft = readJson<{ new_object?: boolean } | null>(path.join(getPaths().localRoot, 'agent', 'projects', projectId, 'drafts', `${target.target_id}.json`), null)
   if (localDraft?.new_object && !getTarget(projectId, target.target_id) && !approvedAgentCreations.has(`${projectId}:${target.target_id}`)) throw new Error('新接口草稿需要独立获批保存步骤才能正式创建')
   if (target.project_id !== projectId) throw new Error('项目不匹配')
   target.updated_at = new Date().toISOString()
-  recordTargetVersion(projectId, target)
-  writeJson(
+  const saveDefinition = () => writeJson(
     path.join(projectDir(projectId), 'apis', `${assertId(target.target_id, 'target_id')}.json`),
     target
   )
-  const index = readTargetIndex(projectId)
+  if (target.target_type === 'folder') saveDefinition()
+  else targetHistory(projectId, target.target_id).record(target, definition, saveDefinition)
+}
+
+function persistTarget(projectId: string, target: Target): string {
+  const index = readTargetIndexForWrite(projectId)
+  const definition = stableJson(targetDefinition(target))
+  writeTargetDefinition(projectId, target, definition)
   const idx = index.items.findIndex((i) => i.target_id === target.target_id)
-  const summary = toSummary(target)
+  const summary = toTargetSummary(target)
   if (idx >= 0) index.items[idx] = summary
   else index.items.push(summary)
   writeTargetIndex(projectId, index)
   recordTargetChange(projectId, target.target_id, 'definition')
+  return definition
+}
+
+export function saveTarget(projectId: string, target: Target): Target {
+  persistTarget(projectId, target)
   return target
+}
+
+/** 新建导入的接口只发布一次索引。失败时仅清理本批新增文件。 */
+export function appendImportedTargets(projectId: string, targets: Iterable<Target>): void {
+  const index = readTargetIndexForWrite(projectId)
+  const known = new Set(index.items.map(item => item.target_id))
+  const rootSort = index.items.reduce((max, item) => item.parent_id === '0' ? Math.max(max, item.sort) : max, 0)
+  const created: string[] = []
+  const dir = path.join(projectDir(projectId), 'apis')
+  try {
+    for (const target of targets) {
+      const id = assertId(target.target_id, 'target_id')
+      const history = targetHistory(projectId, id)
+      if (known.has(id) || fs.existsSync(path.join(dir, id + '.json')) ||
+          fs.existsSync(history.legacy) || fs.existsSync(history.directory)) throw new Error('导入接口编号重复')
+      if (target.parent_id === '0') target.sort += rootSort
+      known.add(id)
+      created.push(id)
+      writeTargetDefinition(projectId, target, stableJson(targetDefinition(target)))
+      index.items.push(toTargetSummary(target))
+    }
+    if (created.length) writeTargetIndex(projectId, index)
+  } catch (error) {
+    for (const id of created) {
+      fs.rmSync(path.join(dir, id + '.json'), { force: true })
+      targetHistory(projectId, id).remove()
+    }
+    throw error
+  }
+  for (const id of created) recordTargetChange(projectId, id, 'definition')
 }
 
 export function readTargetSnapshot(projectId: string, targetId: string): TargetSnapshot {
   const target = getTarget(projectId, targetId)
-  return { target, revision: target ? targetRevision(target) : null }
+  return { target, revision: target ? targetRevision(stableJson(targetDefinition(target))) : null }
 }
 
-function targetRevision(target: Target): string {
-  return crypto.createHash('sha256').update(stableJson(targetDefinition(target))).digest('hex')
+function targetRevision(definition: string): string {
+  return crypto.createHash('sha256').update(definition).digest('hex')
+}
+
+function saveWithRevision(projectId: string, target: Target): TargetSaveOutcome {
+  const definition = persistTarget(projectId, target)
+  return { status: 'saved', target, revision: targetRevision(definition) }
 }
 
 /** 比较和写入均同步执行，主进程中的其他写入不能插入两者之间。 */
@@ -781,8 +792,7 @@ export function saveTargetChecked(projectId: string, target: Target, expectedRev
   const current = readTargetSnapshot(projectId, target.target_id)
   if (!current.target) return { status: 'deleted', ...current }
   if (!expectedRevision || current.revision !== expectedRevision) return { status: 'conflict', ...current }
-  const saved = saveTarget(projectId, preserveCaseRuns(target, current.target))
-  return { status: 'saved', target: saved, revision: targetRevision(saved) }
+  return saveWithRevision(projectId, preserveCaseRuns(target, current.target))
 }
 
 /**
@@ -808,8 +818,21 @@ export function saveCaseRun(
   return target
 }
 
-export function deleteTarget(projectId: string, targetId: string): void {
-  const index = readTargetIndex(projectId)
+// 完成标记独立于暂存目录。Windows 锁住目录或部分文件时，下一次删除
+// 只重试已完成的批次，不会触碰同编号新接口或中断回滚所需的备份。
+function cleanRetiredDeletions(root: string, batch: string): void {
+  fs.writeFileSync(path.join(root, batch + '.done'), '')
+  for (const name of fs.readdirSync(root)) {
+    if (!/^[a-f0-9-]{36}\.done$/.test(name)) continue
+    try {
+      fs.rmSync(path.join(root, name.slice(0, -5)), { recursive: true, force: true })
+      fs.rmSync(path.join(root, name))
+    } catch { /* 稍后重试 */ }
+  }
+}
+
+export function deleteTarget(projectId: string, targetId: string, options: { retainForRecovery?: boolean } = {}): string | undefined {
+  const index = readTargetIndexForWrite(projectId)
   const toDelete = new Set<string>([targetId])
   let changed = true
   while (changed) {
@@ -821,19 +844,69 @@ export function deleteTarget(projectId: string, targetId: string): void {
       }
     }
   }
-  // Capture the whole subtree before deleting any file, including MCP and sync callers.
-  for (const id of toDelete) {
-    const snapshot = readTargetSnapshot(projectId, id)
-    if (snapshot.target?.target_type === 'api') retainDeletedObject(getPaths().localRoot, { project_id: projectId, entity_id: id, kind: 'api', snapshot: snapshot.target, revision: snapshot.revision!, versions: readTargetVersions(projectId, id).versions })
+  const protectedIds = new Set(listDeletedObjects(projectId).filter(item => item.kind === 'api').map(item => item.entity_id))
+  const checkpoints: string[] = []
+  let deletionId: string | undefined
+  const undo: Array<() => void> = []
+  const root = path.join(localProjectDir(projectId), 'api_deletions')
+  const batch = crypto.randomUUID()
+  const stage = path.join(root, batch)
+  const dir = path.join(projectDir(projectId), 'apis')
+  fs.mkdirSync(stage, { recursive: true, mode: 0o700 })
+  let disposable = false
+  try {
+    // Keep Agent evidence pending until the index commits. Move large histories
+    // on the local volume, without parsing or recursively deleting live files.
+    for (const id of toDelete) {
+      const snapshot = readTargetSnapshot(projectId, id)
+      if (!snapshot.target && fs.existsSync(path.join(dir, id + '.json'))) throw new Error('接口文件无法读取，删除已暂停')
+      const history = targetHistory(projectId, id)
+      if (snapshot.target?.target_type === 'api') {
+        const checkpoint = retainDeletedObject(getPaths().localRoot, {
+          project_id: projectId, entity_id: id, kind: 'api', snapshot: snapshot.target,
+          revision: snapshot.revision!, get versions() { return history.all() }
+        }, { checkpoint: true, required: options.retainForRecovery })
+        if (checkpoint) {
+          checkpoints.push(checkpoint)
+          protectedIds.add(id)
+          if (id === targetId) deletionId = path.basename(checkpoint, '.pending')
+        }
+      }
+      if (!protectedIds.has(id)) history.transfer(new TargetHistory(path.join(stage, id + '.json')), 'move', id, undo)
+    }
+    for (const id of toDelete) {
+      const file = path.join(dir, id + '.json')
+      if (!fs.existsSync(file)) continue
+      const backup = path.join(stage, id + '.definition')
+      fs.copyFileSync(file, backup)
+      fs.rmSync(file)
+      undo.push(() => fs.copyFileSync(backup, file))
+    }
+    index.items = index.items.filter(item => !toDelete.has(item.target_id))
+    writeTargetIndex(projectId, index)
+    disposable = true
+  } catch (error) {
+    const failures: unknown[] = []
+    for (const restore of undo.reverse()) {
+      try { restore() } catch (failure) { failures.push(failure) }
+    }
+    if (failures.length) throw new AggregateError([error, ...failures], '删除回滚未完成，已保留本地备份 ' + stage)
+    disposable = true
+    throw error
+  } finally {
+    // No cleanup error may turn a committed deletion into a failed operation.
+    if (checkpoints.length) {
+      try {
+        settleDeletionCheckpoints(getPaths().localRoot, projectId, item =>
+          Boolean(item.kind === 'api' ? getTarget(projectId, item.entity_id) : getFlow(projectId, item.entity_id)), checkpoints)
+      } catch { /* listDeletedObjects retries pending checkpoints on the next read. */ }
+    }
+    if (disposable) {
+      try { cleanRetiredDeletions(root, batch) } catch { /* Leave unconfirmed staging directories intact. */ }
+    }
   }
-  for (const id of toDelete) {
-    const file = path.join(projectDir(projectId), 'apis', `${assertId(id, 'target_id')}.json`)
-    fs.rmSync(file, { force: true })
-    if (!getDeletedObject(projectId, 'api', id)) fs.rmSync(targetVersionsPath(projectId, id), { force: true })
-  }
-  index.items = index.items.filter((i) => !toDelete.has(i.target_id))
-  writeTargetIndex(projectId, index)
   for (const id of toDelete) { recordTargetChange(projectId, id, 'deleted'); publishDeletedObject(projectId, 'api', id) }
+  return deletionId
 }
 
 export function reorderTargets(
@@ -931,8 +1004,8 @@ function resolveTransferPlan(
   if (!getProject(sourceProjectId)) throw new Error('源项目不存在')
   if (!getProject(destinationProjectId)) throw new Error('目标项目不存在')
 
-  const sourceIndex = readTargetIndex(sourceProjectId)
-  const destinationIndex = readTargetIndex(destinationProjectId)
+  const sourceIndex = readTargetIndexForWrite(sourceProjectId)
+  const destinationIndex = readTargetIndexForWrite(destinationProjectId)
   if (!sourceIndex.items.some((item) => item.target_id === targetId)) {
     throw new Error('要操作的节点不存在')
   }
@@ -996,7 +1069,7 @@ function resolveTransferPlan(
 
   const destinationKeys = new Set<string>()
   for (const item of destinationIndex.items) {
-    const key = getTarget(destinationProjectId, item.target_id)?.source_key
+    const key = readSourceKey(destinationProjectId, item.target_id)
     if (key) destinationKeys.add(key)
   }
   const clearSourceKeys = new Set<string>()
@@ -1124,13 +1197,8 @@ export function transferTargetToProject(
   const destinationApisDir = path.join(projectDir(destinationProjectId), 'apis')
   const sourceIndexBefore = structuredClone(plan.sourceIndex)
   const destinationIndexBefore = structuredClone(plan.destinationIndex)
-  const versions = new Map<string, string>()
-  for (const id of plan.ids) {
-    const file = targetVersionsPath(sourceProjectId, id)
-    if (fs.existsSync(file)) versions.set(id, fs.readFileSync(file, 'utf8'))
-  }
   const writtenFiles: string[] = []
-  const writtenVersions: string[] = []
+  const undoHistory: Array<() => void> = []
 
   try {
     for (const target of moved) {
@@ -1138,24 +1206,13 @@ export function transferTargetToProject(
       writeJson(file, target)
       writtenFiles.push(file)
     }
-    for (const [id, content] of versions) {
-      let payload = content
-      if (mode === 'copy') {
-        try {
-          const parsed = JSON.parse(content) as { target_id?: string }
-          parsed.target_id = idOf(id)
-          payload = JSON.stringify(parsed, null, 2)
-        } catch {
-          // 版本文件损坏时保持原样，不阻断移动/复制。
-        }
-      }
-      const file = targetVersionsPath(destinationProjectId, idOf(id))
-      fs.mkdirSync(path.dirname(file), { recursive: true })
-      fs.writeFileSync(file, payload, 'utf8')
-      writtenVersions.push(file)
+    for (const id of plan.ids) {
+      const history = targetHistory(sourceProjectId, id)
+      const destination = targetHistory(destinationProjectId, idOf(id))
+      history.transfer(destination, mode, idOf(id), undoHistory)
     }
 
-    plan.destinationIndex.items.push(...moved.map(toSummary))
+    plan.destinationIndex.items.push(...moved.map(toTargetSummary))
     writeTargetIndex(destinationProjectId, plan.destinationIndex)
 
     if (mode === 'move') {
@@ -1164,12 +1221,11 @@ export function transferTargetToProject(
 
       for (const id of plan.ids) {
         fs.rmSync(path.join(sourceApisDir, `${assertId(id, 'target_id')}.json`), { force: true })
-        fs.rmSync(targetVersionsPath(sourceProjectId, id), { force: true })
       }
     }
   } catch (error) {
     for (const file of writtenFiles) fs.rmSync(file, { force: true })
-    for (const file of writtenVersions) fs.rmSync(file, { force: true })
+    for (const undo of undoHistory.reverse()) undo()
     writeTargetIndex(destinationProjectId, destinationIndexBefore)
     if (mode === 'move') {
       for (const target of plan.targets) {
@@ -1179,11 +1235,6 @@ export function transferTargetToProject(
         )
       }
       writeTargetIndex(sourceProjectId, sourceIndexBefore)
-      for (const [id, content] of versions) {
-        const file = targetVersionsPath(sourceProjectId, id)
-        fs.mkdirSync(path.dirname(file), { recursive: true })
-        fs.writeFileSync(file, content, 'utf8')
-      }
     }
     throw error
   }
@@ -2844,9 +2895,9 @@ export async function withExternalDefinitionChanges<T>(projectId: string, action
   try {
     for (const summary of listTargets(projectId)) {
       const snapshot = readTargetSnapshot(projectId, summary.target_id)
-      if (snapshot.target?.target_type === 'api') keep(retainDeletedObject(getPaths().localRoot, { project_id: projectId, entity_id: summary.target_id, kind: 'api', snapshot: snapshot.target, revision: snapshot.revision!, versions: readTargetVersions(projectId, summary.target_id).versions }, true))
+      if (snapshot.target?.target_type === 'api') keep(retainDeletedObject(getPaths().localRoot, { project_id: projectId, entity_id: summary.target_id, kind: 'api', snapshot: snapshot.target, revision: snapshot.revision!, get versions() { return targetHistory(projectId, summary.target_id).all() } }, { checkpoint: true }))
     }
-    for (const flow of listFlows(projectId)) keep(retainDeletedObject(getPaths().localRoot, { project_id: projectId, entity_id: flow.flow_id, kind: 'flow', snapshot: flow, revision: flowRevision(flow), versions: listFlowVersions(projectId, flow.flow_id) }, true))
+    for (const flow of listFlows(projectId)) keep(retainDeletedObject(getPaths().localRoot, { project_id: projectId, entity_id: flow.flow_id, kind: 'flow', snapshot: flow, revision: flowRevision(flow), versions: listFlowVersions(projectId, flow.flow_id) }, { checkpoint: true }))
     return await action()
   } finally {
     const deleted = settleDeletionCheckpoints(getPaths().localRoot, projectId, item => Boolean(item.kind === 'api' ? getTarget(projectId, item.entity_id) : getFlow(projectId, item.entity_id)), checkpoints)

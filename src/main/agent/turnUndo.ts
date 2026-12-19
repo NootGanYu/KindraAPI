@@ -10,7 +10,7 @@ import { targetDefinition, preserveCaseRuns, stableJson } from '@shared/targetSy
 import { flowDefinition } from '@shared/flowSync'
 import * as store from '../storage/store'
 import { agentRoot, readLocal, writeLocal } from './store'
-import { getDraft, listCandidates, rejectCandidate, commitTurnUndoApi, restoreDeletedApiDraft } from './drafts'
+import { readApiUndoDraft, listCandidates, rejectCandidate, commitTurnUndoApi, restoreDeletedApiDraft } from './drafts'
 import { getFlowDraft, listFlowCandidates, rejectFlowCandidate, commitTurnUndoFlow, restoreDeletedFlowDraft } from './flowDrafts'
 import { mergeDefinitions } from './merge'
 
@@ -56,7 +56,7 @@ function prepare(pid: string, candidates: Candidate[], choices: Record<string, A
   const first = candidates[0], kind = kindOf(first), id = idOf(first)
   const saved = kind === 'api' ? store.readTargetSnapshot(pid,id) : store.readFlowSnapshot(pid,id)
   const tombstone = store.getDeletedObject(pid,kind,id)
-  const draft = kind === 'api' ? getDraft(pid,id) : getFlowDraft(pid,id)
+  const draft = kind === 'api' ? readApiUndoDraft(pid, id, saved.revision ? null : tombstone) : getFlowDraft(pid,id)
   const current = 'target' in draft ? draft.target : draft.flow
   const entry: TurnUndoEntry = {key:`${kind}:${id}`,kind,entity_id:id,name:current.name,candidate_ids:candidates.map(c=>c.candidate_id),current,result:current,conflicts:[],choices,signature:signature(kind,current),revision:saved.revision,deletion_id:!saved.revision?tombstone?.deletion_id:undefined,new_object:'new_object' in draft && draft.new_object || undefined,source_signature:stableJson(candidates.map(c=>({id:c.candidate_id,application:c.application,status:c.status}))),status:'ready'}
   if (saved.revision !== draft.base_revision && !entry.deletion_id) { entry.status='blocked';entry.error='正式定义已变化，请在编辑器载入最新定义后重新审阅';return entry }

@@ -1,8 +1,8 @@
 import { create } from 'zustand'
 import {
   preserveCaseRuns,
-  stableJson,
-  targetDefinition,
+  sameTargetDefinition,
+  toTargetSummary,
   type TargetChangeEvent,
   type TargetSnapshot
 } from '@shared/targetSync'
@@ -114,8 +114,6 @@ interface AppState {
   saveCopy: (id: string) => Promise<void>
   lockEditing: (id: string, delta: number) => void
   applyDerivedPatch: (id: string, patch: Partial<Target>) => void
-  renameTarget: (id: string, name: string) => Promise<void>
-  describeTarget: (id: string, description: string) => Promise<void>
   reorderTargets: (parentId: string, orderedIds: string[]) => Promise<void>
   deleteTarget: (id: string) => Promise<void>
   deleteTargets: (ids: string[]) => Promise<void>
@@ -139,6 +137,8 @@ function unwrap<T>(result: Result<T>): T {
 }
 
 let treeReadSequence = 0
+let treeReadPending = false
+const pendingTargetReads = new Set<string>()
 const ownSaves = new Set<string>()
 const targetReads = new Map<string, number>()
 /** 正在应用延迟外部刷新的领域，避免幂等调用重复拉取。 */
@@ -173,6 +173,7 @@ async function refreshOpenTarget(id: string, options: RefreshOptions = {}): Prom
   if (!projectId || !tab) return
   const key = `${projectId}:${id}`, sequence = (targetReads.get(key) ?? 0) + 1
   targetReads.set(key, sequence)
+  pendingTargetReads.add(key)
   try {
     const snapshot = unwrap(await window.api.targets.read(projectId, id))
     const state = useApp.getState()
@@ -187,8 +188,15 @@ async function refreshOpenTarget(id: string, options: RefreshOptions = {}): Prom
     }
     const changed = snapshot.revision !== state.baselines[id]?.revision
     if (!force && !changed && !modelsChanged) {
-      useApp.setState(current => ({ tabs: current.tabs.map(item => item.id === id ? { ...item, syncError: undefined,
-        ...(manual && !current.pendingUpdates[id] ? { syncedBy: undefined } : {}) } : item) }))
+      useApp.setState(current => ({
+        ...(current.drafts[id]?.cases?.length ? {
+          drafts: { ...current.drafts, [id]: preserveCaseRuns(current.drafts[id], snapshot.target) }
+        } : {}),
+        tabs: current.tabs.map(item => item.id === id ? {
+          ...item, syncError: undefined,
+          ...(manual && !current.pendingUpdates[id] ? { syncedBy: undefined } : {})
+        } : item)
+      }))
       return
     }
     if (!snapshot.target) {
@@ -210,7 +218,7 @@ async function refreshOpenTarget(id: string, options: RefreshOptions = {}): Prom
       }))
       return
     }
-    if (local) {
+    if (local && !state.pendingUpdates[id]) {
       const edited = hasLocalEdits(id)
       useApp.setState(current => {
         const pendingUpdates = { ...current.pendingUpdates }
@@ -259,7 +267,99 @@ async function refreshOpenTarget(id: string, options: RefreshOptions = {}): Prom
       useApp.setState(current => ({ tabs: current.tabs.map(item => item.id === id ? { ...item, syncError: (error as Error).message } : item) }))
     }
     throw error
+  } finally {
+    if (targetReads.get(key) === sequence) pendingTargetReads.delete(key)
   }
+}
+
+function updateSummary(targets: TargetSummary[], saved: Target): TargetSummary[] {
+  const index = targets.findIndex(item => item.target_id === saved.target_id)
+  const items = targets.slice()
+  const summary = toTargetSummary(saved)
+  if (index < 0) items.push(summary)
+  else items[index] = summary
+  if (index < 0 || targets[index].sort !== summary.sort) items.sort((a, b) => a.sort - b.sort)
+  return items
+}
+
+async function submitChecked(projectId: string, target: Target, revision: string) {
+  const operationId = createId('save')
+  ownSaves.add(operationId)
+  try {
+    return unwrap(await window.api.targets.saveChecked(projectId, target, revision, operationId))
+  } finally {
+    // 主进程的变更事件可能晚于 IPC 结果到达。
+    setTimeout(() => ownSaves.delete(operationId), 2000)
+  }
+}
+
+export interface TreeEdit {
+  projectId: string
+  target: Target
+  revision: string
+  openKey?: string
+}
+
+/** 即使没有打开标签，弹窗也要提示后续变更，但不能把通知当作新的保存基线。 */
+export function onTreeEditChange(edit: TreeEdit, notify: (deleted: boolean) => void): () => void {
+  return window.api.targets.onChanged(event => {
+    if (event.projectId !== edit.projectId || (event.source === 'ui' && ownSaves.has(event.operationId))) return
+    const change = event.changes.find(item => item.targetId === edit.target.target_id)
+    if (change && change.kind !== 'runtime') notify(change.kind === 'deleted')
+  })
+}
+
+/** 弹窗显示的初始内容与提交时的校验标识必须来自同一次读取。 */
+export async function beginTreeEdit(id: string): Promise<TreeEdit> {
+  const state = useApp.getState()
+  const projectId = state.project?.project_id
+  if (!projectId) throw new Error('项目未就绪')
+  const tab = state.tabs.find(tab => tab.id === id)
+  if (tab) {
+    const revision = state.baselines[id]?.revision
+    if (!revision || !state.drafts[id] || !tab.openKey) throw new Error('请先在标签中处理未保存的草稿')
+    return { projectId, target: state.drafts[id], revision, openKey: tab.openKey }
+  }
+  const { target, revision } = unwrap(await window.api.targets.read(projectId, id))
+  if (useApp.getState().project?.project_id !== projectId) throw new Error('项目已切换')
+  if (!target || !revision) throw new Error('接口或目录已被删除')
+  return { projectId, target, revision }
+}
+
+/** 无标签的编辑在原弹窗处理冲突。覆盖只提交当前字段，并再次检查刚确认的版本。 */
+export async function saveTreeEdit(
+  edit: TreeEdit, patch: { name: string } | { description: string }, confirmed?: TargetSnapshot
+): Promise<TargetSnapshot | null> {
+  const { projectId, openKey } = edit
+  const id = edit.target.target_id
+  const state = useApp.getState()
+  if (state.project?.project_id !== projectId) throw new Error('项目已切换')
+  if (openKey) {
+    if (state.tabs.find(tab => tab.id === id)?.openKey !== openKey || !state.drafts[id]) {
+      throw new Error('标签已关闭，请复制输入后重新编辑')
+    }
+    state.patchDraft(id, patch)
+    try {
+      await state.saveTarget(id, edit.revision)
+    } catch (error) {
+      // 已打开标签的内容保留在草稿中，由统一的保存冲突弹窗继续处理。
+      const conflict = useApp.getState().saveConflict
+      if (conflict?.id !== id || conflict === state.saveConflict) throw error
+    }
+    return null
+  }
+  const { target, revision } = confirmed ?? edit
+  if (!target || !revision) throw new Error('接口或目录已被删除')
+  if (target.project_id !== projectId || target.target_id !== id) throw new Error('编辑对象已变更')
+  const treeBefore = treeReadSequence
+  const saved = await submitChecked(projectId, { ...target, ...patch }, revision)
+  if (saved.status !== 'saved') return saved
+  if (useApp.getState().project?.project_id !== projectId) return null
+  const reload = treeReadSequence !== treeBefore || treeReadPending
+  useApp.setState(current => ({ targets: updateSummary(current.targets, saved.target) }))
+  // 若用户在等待保存期间打开了接口，按当前的编辑状态合并或提示冲突。
+  await Promise.all([reload && useApp.getState().reloadTargets(), refreshOpenTarget(id)])
+  return null
 }
 
 /** 在初始化读取之前订阅；路由切换不影响监听。 */
@@ -346,9 +446,20 @@ export function exampleFromRecord(record: SendRecord): ResponseExample {
 }
 
 type RestoreLoad =
-  | { id: string; status: 'ok'; target: Target; snapshot: TargetSnapshot; agentOwned: boolean }
+  | { id: string; status: 'ok'; target: Target; baseline: TargetSnapshot; pending?: TargetSnapshot; agentOwned: boolean }
   | { id: string; status: 'deleted' }
   | { id: string; status: 'transient' }
+
+async function readEditorTab(projectId: string, id: string): Promise<RestoreLoad> {
+  const { snapshot, agentDraft } = unwrap(await window.api.targets.open(projectId, id))
+  if (!snapshot.target) return { id, status: 'deleted' }
+  const stale = agentDraft && agentDraft.baseRevision !== snapshot.revision
+  return {
+    id, status: 'ok', target: agentDraft?.target ?? snapshot.target, agentOwned: !!agentDraft,
+    baseline: stale ? { target: null, revision: agentDraft.baseRevision } : snapshot,
+    pending: stale ? snapshot : undefined
+  }
+}
 
 /** 启动时按会话记录恢复标签；已删除接口跳过，瞬时失败保留位置待下次重试。 */
 async function restoreSessionTabs(projectId: string, targets: TargetSummary[]): Promise<void> {
@@ -362,21 +473,7 @@ async function restoreSessionTabs(projectId: string, targets: TargetSummary[]): 
   const loaded = await Promise.all(
     orderedIds.map(async (id): Promise<RestoreLoad> => {
       try {
-        const snapshot = unwrap(await window.api.targets.read(projectId, id))
-        if (!snapshot.target) return { id, status: 'deleted' }
-        let target = snapshot.target
-        const agentDraft =
-          target.target_type === 'api' && window.api.agent?.getDraft
-            ? unwrap(await window.api.agent.getDraft(projectId, id))
-            : null
-        if (agentDraft?.agent_owned) target = agentDraft.target
-        return {
-          id,
-          status: 'ok',
-          target,
-          snapshot,
-          agentOwned: Boolean(agentDraft?.agent_owned)
-        }
+        return await readEditorTab(projectId, id)
       } catch {
         // 瞬时读取失败不应永久删掉会话里的标签位置。
         return { id, status: 'transient' }
@@ -392,6 +489,7 @@ async function restoreSessionTabs(projectId: string, targets: TargetSummary[]): 
   const tabs: Tab[] = []
   const drafts: Record<string, Target> = {}
   const baselines: Record<string, TargetSnapshot> = {}
+  const pendingUpdates: Record<string, TargetSnapshot> = {}
   let agentOwned = false
   for (const item of loaded) {
     if (item.status !== 'ok') continue
@@ -402,7 +500,8 @@ async function restoreSessionTabs(projectId: string, targets: TargetSummary[]): 
       openKey: createId('tab')
     })
     drafts[item.id] = item.target
-    baselines[item.id] = item.snapshot
+    baselines[item.id] = item.baseline
+    if (item.pending) pendingUpdates[item.id] = item.pending
     agentOwned = agentOwned || item.agentOwned
   }
   const validIds = tabs.map((tab) => tab.id)
@@ -418,6 +517,7 @@ async function restoreSessionTabs(projectId: string, targets: TargetSummary[]): 
     tabs,
     drafts: { ...state.drafts, ...drafts },
     baselines: { ...state.baselines, ...baselines },
+    pendingUpdates: { ...state.pendingUpdates, ...pendingUpdates },
     activeId,
     ...(agentOwned
       ? { syncNotice: '已恢复 Agent 未保存草稿；退出仅暂存，不会自动保存定义。' }
@@ -480,10 +580,10 @@ export const useApp = create<AppState>((set, get) => ({
       environments.find((e) => e.env_id === settings.environment_id)?.env_id ??
       environments[0]?.env_id ??
       ''
-    const targets = unwrap(await window.api.targets.list(project.project_id))
     const mcpConfig = unwrap(await window.api.mcp.getConfig())
     const mcpStatus = unwrap(await window.api.mcp.status())
     const mcpTools = unwrap(await window.api.mcp.tools())
+    const targets = unwrap(await window.api.targets.list(project.project_id))
     set({
       project,
       projects,
@@ -496,7 +596,6 @@ export const useApp = create<AppState>((set, get) => ({
       mcpStatus,
       mcpTools
     })
-    await get().syncTargets()
     // 恢复完成后再暴露界面，避免用户在恢复期间打开的标签被整体替换。
     await restoreSessionTabs(project.project_id, get().targets)
     set({ ready: true })
@@ -548,7 +647,6 @@ export const useApp = create<AppState>((set, get) => ({
       sendingId: null,
       sendingRequestId: null
     })
-    await get().syncTargets()
     // 切换项目时恢复该项目自己的标签与激活项，避免界面清空、重启后又恢复出旧标签。
     await restoreSessionTabs(projectId, get().targets)
   },
@@ -633,8 +731,13 @@ export const useApp = create<AppState>((set, get) => ({
     const project = get().project
     if (!project) return
     const sequence = ++treeReadSequence
-    const targets = unwrap(await window.api.targets.list(project.project_id))
-    if (get().project?.project_id === project.project_id && sequence === treeReadSequence) set({ targets })
+    treeReadPending = true
+    try {
+      const targets = unwrap(await window.api.targets.list(project.project_id))
+      if (get().project?.project_id === project.project_id && sequence === treeReadSequence) set({ targets })
+    } finally {
+      if (sequence === treeReadSequence) treeReadPending = false
+    }
   },
 
   reloadEnvironments: async () => {
@@ -676,18 +779,17 @@ export const useApp = create<AppState>((set, get) => ({
       set({ activeId: id })
       return
     }
-    const snapshot = unwrap(await window.api.targets.read(project.project_id, id))
-    let target = snapshot.target
-    if (!target) return
-    const agentDraft = target.target_type === 'api' && window.api.agent?.getDraft ? unwrap(await window.api.agent.getDraft(project.project_id, id)) : null
-    if (agentDraft?.agent_owned) target = agentDraft.target
+    const opened = await readEditorTab(project.project_id, id)
+    if (opened.status !== 'ok') return
+    const { target, baseline, pending, agentOwned } = opened
     if (get().project?.project_id !== project.project_id || get().tabs.some(tab => tab.id === id)) return
     set((state) => ({
       drafts: { ...state.drafts, [id]: target },
-      baselines: { ...state.baselines, [id]: snapshot },
-      tabs: [...state.tabs, { id, name: target.name, dirty: !!agentDraft?.agent_owned, openKey: createId('tab') }],
+      baselines: { ...state.baselines, [id]: baseline },
+      ...(pending ? { pendingUpdates: { ...state.pendingUpdates, [id]: pending } } : {}),
+      tabs: [...state.tabs, { id, name: target.name, dirty: agentOwned, openKey: createId('tab') }],
       activeId: id,
-      ...(agentDraft?.agent_owned ? { syncNotice: '已恢复 Agent 未保存草稿；退出仅暂存，不会自动保存定义。' } : {})
+      ...(agentOwned ? { syncNotice: '已恢复 Agent 未保存草稿；退出仅暂存，不会自动保存定义。' } : {})
     }))
   },
 
@@ -746,45 +848,60 @@ export const useApp = create<AppState>((set, get) => ({
     if (!project || !draft) return
     const tabKey = get().tabs.find(tab => tab.id === id)?.openKey
     const revision = confirmedRevision ?? get().baselines[id]?.revision
+    if (!revision && get().pendingUpdates[id]) {
+      set({ saveConflict: { id, snapshot: get().pendingUpdates[id] } })
+      throw new Error('接口已更新，请先处理保存冲突')
+    }
     if (!revision) throw new Error('正在读取接口最新状态，请稍后保存')
     const payload = draft
-    const operationId = createId('save')
-    ownSaves.add(operationId)
-    try {
-      const outcome = unwrap(await window.api.targets.saveChecked(project.project_id, payload, revision, operationId))
-      if (get().project?.project_id !== project.project_id || get().tabs.find(tab => tab.id === id)?.openKey !== tabKey) return
-      if (outcome.status !== 'saved') {
-        const snapshot = { target: outcome.target, revision: outcome.revision }
-        set(state => ({ pendingUpdates: { ...state.pendingUpdates, [id]: snapshot },
-          saveConflict: { id, snapshot }, tabs: state.tabs.map(tab => tab.id === id ? { ...tab, externalSource: tab.externalSource ?? '外部' } : tab) }))
-        throw new Error(outcome.status === 'deleted' ? '接口已被删除，请复制内容或另存为新接口' : '接口已更新，请先处理保存冲突')
-      }
-      set(state => {
-        const current = state.drafts[id]
-        // 保存期间可能只更新了用例运行结果（不属于定义），不能据此把标签标脏。
-        const unchanged = !!current && stableJson(targetDefinition(current)) === stableJson(targetDefinition(payload))
-        const pendingUpdates = { ...state.pendingUpdates }; delete pendingUpdates[id]
-        return {
-          baselines: { ...state.baselines, [id]: { target: outcome.target, revision: outcome.revision } },
-          drafts: unchanged ? { ...state.drafts, [id]: outcome.target } : state.drafts,
-          tabs: state.tabs.map(tab => tab.id === id ? { ...tab, name: (unchanged ? outcome.target : state.drafts[id]).name,
-            dirty: !unchanged, externalSource: undefined, syncedBy: undefined, syncError: undefined } : tab),
-          pendingUpdates, saveConflict: null
-        }
-      })
-      await get().reloadTargets()
-      await refreshOpenTarget(id, { local: true })
-    } finally {
-      // 主进程的变更事件可能晚于 IPC 结果到达；保留一小段时间，避免把本次保存误判为外部更新。
-      setTimeout(() => ownSaves.delete(operationId), 2000)
+    const key = `${project.project_id}:${id}`
+    const readBefore = targetReads.get(key)
+    const treeBefore = treeReadSequence
+    const outcome = await submitChecked(project.project_id, payload, revision)
+    if (get().project?.project_id !== project.project_id) return
+    if (get().tabs.find(tab => tab.id === id)?.openKey !== tabKey) {
+      // The original tab closed while saving. Its event was suppressed, so
+      // refresh the tree and reconcile a reopened tab without losing edits.
+      if (outcome.status === 'saved') await Promise.all([get().reloadTargets(), refreshOpenTarget(id)])
+      return
     }
+    if (outcome.status !== 'saved') {
+      const snapshot = { target: outcome.target, revision: outcome.revision }
+      set(state => ({ pendingUpdates: { ...state.pendingUpdates, [id]: snapshot },
+        saveConflict: { id, snapshot }, tabs: state.tabs.map(tab => tab.id === id ? { ...tab, externalSource: tab.externalSource ?? '外部' } : tab) }))
+      throw new Error(outcome.status === 'deleted' ? '接口已被删除，请复制内容或另存为新接口' : '接口已更新，请先处理保存冲突')
+    }
+    // A simultaneous refresh or an external write may have raced the IPC response.
+    const recheck = targetReads.get(key) !== readBefore || pendingTargetReads.has(key)
+    const reload = treeBefore !== treeReadSequence || treeReadPending
+    const source = externalLabel(id)
+    set(state => {
+      const current = state.drafts[id]
+      // 保存期间可能只更新了用例运行结果（不属于定义），不能据此把标签标脏。
+      const unchanged = !!current && sameTargetDefinition(current, payload)
+      const pendingUpdates = { ...state.pendingUpdates }; delete pendingUpdates[id]
+      return {
+        targets: updateSummary(state.targets, outcome.target),
+        baselines: { ...state.baselines, [id]: { target: outcome.target, revision: outcome.revision } },
+        drafts: unchanged ? { ...state.drafts, [id]: outcome.target } : state.drafts,
+        tabs: state.tabs.map(tab => tab.id === id ? { ...tab, name: (unchanged ? outcome.target : state.drafts[id]).name,
+          dirty: !unchanged, externalSource: undefined, syncedBy: undefined, syncError: undefined } : tab),
+        pendingUpdates, saveConflict: null
+      }
+    })
+    await Promise.all([
+      reload && get().reloadTargets(),
+      recheck && refreshOpenTarget(id, { source })
+    ])
   },
 
   syncTargets: async (event) => {
     const projectId = get().project?.project_id
     if (!projectId || (event && event.projectId !== projectId)) return
-    // 界面自己发起的写入已经本地应用；只校准基线并刷新运行结果，不再提示“外部更新”。
-    const local = !!event && (event.source === 'ui' || ownSaves.has(event.operationId))
+    // The checked save response supplies the new baseline and summary. Its event
+    // can arrive on either side of that response. Other windows still refresh.
+    if (event?.source === 'ui' && ownSaves.has(event.operationId)) return
+    const local = event?.source === 'ui'
     const source = event?.source === 'mcp' ? 'MCP' : '外部'
     const runtimeIds = new Set(event ? event.changes.filter(change => change.kind === 'runtime').map(change => change.targetId) : [])
     const ids = new Set(event ? event.changes.map(change => change.targetId) : get().tabs.map(tab => tab.id))
@@ -795,7 +912,7 @@ export const useApp = create<AppState>((set, get) => ({
       }
     }
     await Promise.all([
-      get().reloadTargets(),
+      (!event || event.changes.some(change => change.kind !== 'runtime')) && get().reloadTargets(),
       ...[...ids].filter(id => get().tabs.some(tab => tab.id === id)).map(id =>
         refreshOpenTarget(id, { source, runtimeOnly: runtimeIds.has(id), modelsChanged: !!event?.modelsChanged, local }))
     ])
@@ -886,39 +1003,6 @@ export const useApp = create<AppState>((set, get) => ({
   applyDerivedPatch: (id, patch) => {
     if (hasLocalEdits(id)) return
     set(state => state.drafts[id] ? { drafts: { ...state.drafts, [id]: { ...state.drafts[id], ...patch } } } : state)
-  },
-
-  renameTarget: async (id, name) => {
-    const project = get().project
-    const trimmed = name.trim()
-    if (!project || !trimmed) return
-    if (get().tabs.some(tab => tab.id === id)) {
-      get().patchDraft(id, { name: trimmed })
-      await get().saveTarget(id)
-      return
-    }
-    const snapshot = unwrap(await window.api.targets.read(project.project_id, id))
-    const target = snapshot.target
-    if (!target) return
-    const saved = unwrap(await window.api.targets.saveChecked(project.project_id, { ...target, name: trimmed }, snapshot.revision!, createId('rename')))
-    if (saved.status !== 'saved') throw new Error('接口已更新，请重新编辑名称')
-    await get().reloadTargets()
-  },
-
-  describeTarget: async (id, description) => {
-    const project = get().project
-    if (!project) return
-    if (get().tabs.some(tab => tab.id === id)) {
-      get().patchDraft(id, { description })
-      await get().saveTarget(id)
-      return
-    }
-    const snapshot = unwrap(await window.api.targets.read(project.project_id, id))
-    const target = snapshot.target
-    if (!target) return
-    const saved = unwrap(await window.api.targets.saveChecked(project.project_id, { ...target, description }, snapshot.revision!, createId('describe')))
-    if (saved.status !== 'saved') throw new Error('接口已更新，请重新编辑说明')
-    await get().reloadTargets()
   },
 
   reorderTargets: async (parentId, orderedIds) => {
@@ -1018,7 +1102,7 @@ export const useApp = create<AppState>((set, get) => ({
       const draft = state.drafts[id]
       if (!draft) return state
       const next = { ...draft, ...patch }
-      if (stableJson(targetDefinition(draft)) === stableJson(targetDefinition(next))) return state
+      if (sameTargetDefinition(draft, next)) return state
       return {
         drafts: { ...state.drafts, [id]: next },
         tabs: state.tabs.map((t) =>

@@ -7,15 +7,30 @@ import http from 'node:http'
 import * as store from '../src/main/storage/store'
 import { callTool } from '../src/main/mcp/tools'
 import { agentCommands as commands, } from '../src/main/agent/service'
-import { onDraftEvent } from '../src/main/agent/drafts'
+import { onDraftEvent, readEditorTarget } from '../src/main/agent/drafts'
 import { useApp } from '../src/renderer/src/store'
+import { applyRestoredTabs } from '../src/renderer/src/session'
 import { connectAgentDraftSync, flushAgentDrafts } from '../src/renderer/src/agentDraftSync'
 async function main(): Promise<void> {
   app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'kindra-agent-editor-'))); await app.whenReady()
   const project = store.ensureDefaultProject(), pid = project.project_id
   let target = store.createTargetInProject(pid, '0', 'api'); target.description = '应当保留的正式说明'; target.url = 'https://example.invalid/original'; store.saveTarget(pid, target)
   const config = { ...store.getMcpConfig(), enabled: true, allow_write: true, allowed_project_ids: [pid] }
-  const api = { agent: Object.fromEntries(Object.entries(commands).map(([name, command]) => [name, async (...args: any[]) => ({ ok: true, data: await (command as any)(...args) })])), targets: { read: async (pid: string, id: string) => ({ ok: true, data: store.readTargetSnapshot(pid, id) }) } }
+  store.saveMcpConfig(config)
+  const api = {
+    projects: { list: async () => ({ ok: true, data: store.listProjects() }) },
+    envs: { list: async (p: string) => ({ ok: true, data: store.listEnvironments(p) }) },
+    settings: { get: async () => ({ ok: true, data: store.getSettings() }) },
+    paths: async () => ({ ok: true, data: store.getPaths() }),
+    agent: Object.fromEntries(Object.entries(commands).map(([name, command]) => [name, async (...args: any[]) => ({ ok: true, data: await (command as any)(...args) })])),
+    targets: {
+      list: async (p: string) => ({ ok: true, data: store.listTargets(p) }),
+      open: async (p: string, id: string) => ({ ok: true, data: readEditorTarget(p, id) }),
+      read: async (p: string, id: string) => ({ ok: true, data: store.readTargetSnapshot(p, id) }),
+      saveChecked: async (p: string, draft: typeof target, revision: string) =>
+        ({ ok: true, data: store.saveTargetChecked(p, draft, revision) })
+    }
+  }
   ;(api.agent as any).onDraftChanged = onDraftEvent
   ;(globalThis as any).window = { api }
   useApp.setState({ project, ready: true, drafts: {}, tabs: [], baselines: {}, activeId: null })
@@ -42,6 +57,36 @@ async function main(): Promise<void> {
     await useApp.getState().openTarget(target.target_id); useApp.getState().closeTab(target.target_id); await flushAgentDrafts()
     assert.equal(commands.getDraft(pid, target.target_id).target.name, 'Agent 后续名称', 'closing an Agent-owned draft must preserve it')
     console.log('PASS discarded manual draft never revives; later MCP fields survive; Agent-owned draft survives tab close')
+    const id = target.target_id
+    const base = commands.getDraft(pid, id).base_revision
+    const editUrl = (url: string) => callTool('upsert_api', { project_id: pid, target_id: id, url }, config)
+    assert((await editUrl('https://example.invalid/after-close')).ok)
+    await useApp.getState().openTarget(id)
+    await flushAgentDrafts()
+    assert.equal(useApp.getState().baselines[id].revision, base)
+    assert.equal(useApp.getState().pendingUpdates[id]?.target?.url, 'https://example.invalid/after-close')
+    useApp.getState().closeTab(id)
+    await flushAgentDrafts()
+    applyRestoredTabs(pid, [id], id)
+    await useApp.getState().selectProject(pid)
+    assert.equal(useApp.getState().activeId, id)
+    assert.equal(useApp.getState().baselines[id].revision, base)
+    assert.equal(useApp.getState().pendingUpdates[id]?.target?.url, 'https://example.invalid/after-close')
+    await useApp.getState().syncTargets({ projectId: pid, operationId: 'other-window', source: 'ui',
+      changes: [{ targetId: id, kind: 'definition' }], modelsChanged: false })
+    assert.equal(useApp.getState().baselines[id].revision, base)
+    await assert.rejects(useApp.getState().saveTarget(id), /保存冲突/)
+    const confirmed = useApp.getState().saveConflict!.snapshot.revision!
+    assert((await editUrl('https://example.invalid/after-confirm')).ok)
+    await assert.rejects(useApp.getState().saveTarget(id, confirmed), /保存冲突/)
+    assert.equal(store.getTarget(pid, id)!.url, 'https://example.invalid/after-confirm')
+    assert.equal(useApp.getState().drafts[id].name, 'Agent 后续名称')
+    await useApp.getState().loadLatest(id)
+    await flushAgentDrafts()
+    assert.equal(commands.getDraft(pid, id).agent_owned, false)
+    useApp.getState().closeTab(id)
+    await flushAgentDrafts()
+    console.log('PASS reopened and session-restored Agent drafts check the original revision and subsequent external changes')
     target = store.createTargetInProject(pid, '0', 'api'); target.url = 'https://example.invalid/baseline'; store.saveTarget(pid, target)
     await useApp.getState().openTarget(target.target_id)
     useApp.getState().patchDraft(target.target_id, { description: '仍在编辑的内容' }); await flushAgentDrafts()

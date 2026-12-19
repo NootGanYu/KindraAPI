@@ -95,7 +95,7 @@ import type {
   MqttSubscription,
   MqttTestOptions
 } from '@shared/mqtt'
-import type { TargetChangeEvent, TargetSnapshot, TargetSaveOutcome } from '@shared/targetSync'
+import type { EditorTarget, TargetChangeEvent, TargetSnapshot, TargetSaveOutcome } from '@shared/targetSync'
 
 export interface SelectedFile {
   path: string
@@ -225,6 +225,7 @@ export interface ApiBridge {
   }
   targets: {
     onChanged(callback: (event: TargetChangeEvent) => void): () => void
+    open(projectId: string, targetId: string): Promise<Result<EditorTarget>>
     read(projectId: string, targetId: string): Promise<Result<TargetSnapshot>>
     saveChecked(projectId: string, target: Target, revision: string, operationId: string): Promise<Result<TargetSaveOutcome>>
     saveCopy(projectId: string, target: Target): Promise<Result<Target>>
@@ -275,7 +276,7 @@ export interface ApiBridge {
         targetId: string,
         versionId: string
       ): Promise<Result<TargetVersion | null>>
-      restore(projectId: string, targetId: string, versionId: string): Promise<Result<Target>>
+      restore(projectId: string, targetId: string, versionId: string, expectedRevision: string): Promise<Result<Target>>
       tag(
         projectId: string,
         targetId: string,

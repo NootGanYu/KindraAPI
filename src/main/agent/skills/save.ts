@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { ResponseExample } from '@shared/types'
 import * as store from '../../storage/store'
-import { getDraft, saveApprovedApi, createCandidate, listCandidates, stageApiDeletionRecovery } from '../drafts'
+import { getDraft, saveApprovedApi, createCandidate, listCandidates } from '../drafts'
 import { getFlowDraft, saveApprovedFlow, listFlowCandidates, stageFlowDeletionRecovery } from '../flowDrafts'
 import type { AgentToolContext, AgentToolDefinition, AgentToolResult } from '../core/registry'
 import { optionalString, requiredString } from '../core/registry'
@@ -210,13 +210,12 @@ function deleteApiHandler(args: Record<string, unknown>, context: AgentToolConte
   const target = store.getTarget(context.projectId, targetId)
   if (!target) throw new Error('接口不存在或已删除')
   if (target.target_type !== 'api') throw new Error('delete_api 只能删除接口，不能直接删除目录')
-  stageApiDeletionRecovery(context.projectId, targetId)
-  store.deleteTarget(context.projectId, targetId)
-  const tombstone = store.getDeletedObject(context.projectId, 'api', targetId)
+  // 保留删除证据，无需在删除成功前改变手工草稿的归属。
+  const deletionId = store.deleteTarget(context.projectId, targetId, { retainForRecovery: true })
   return {
-    output: { status: 'deleted', target_id: targetId, deletion_id: tombstone?.deletion_id },
+    output: { status: 'deleted', target_id: targetId, deletion_id: deletionId },
     summary: `接口已删除：${target.name}`,
-    display: describeLines(context, ['接口已删除。', `接口：${target.name}`, `墓碑：${tombstone?.deletion_id ?? '无'}`, '可在本机恢复入口审阅恢复。'])
+    display: describeLines(context, ['接口已删除。', `接口：${target.name}`, `墓碑：${deletionId ?? '无'}`, '可在本机恢复入口审阅恢复。'])
   }
 }
 function deleteFlowHandler(args: Record<string, unknown>, context: AgentToolContext): AgentToolResult {

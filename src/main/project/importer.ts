@@ -11,7 +11,8 @@ import type {
   ProjectImportResult,
   RequestModel,
   ResponseExample,
-  ResponseModel
+  ResponseModel,
+  Target
 } from '@shared/types'
 import { createParam, createRequest, createTarget } from '@shared/factories'
 import { defaultApiStatus } from '@shared/apiStatuses'
@@ -816,32 +817,24 @@ function countNodes(nodes: ImportNode[]): { api: number; folder: number } {
   return { api, folder }
 }
 
-function writeNodes(projectId: string, parentId: string, nodes: ImportNode[], startSort: number): void {
-  const project = store.getProject(projectId)
-  if (!project) throw new Error('目标项目不存在')
-  let sort = startSort
-
-  for (const node of nodes) {
-    sort += 100
+function* importedTargets(project: Project, parentId: string, nodes: ImportNode[]): Generator<Target> {
+  const mark = defaultApiStatus(project)
+  for (const [index, node] of nodes.entries()) {
+    const target = createTarget(project.project_id, parentId, node.kind, node.name)
+    target.description = node.description
+    target.sort = (index + 1) * 100
+    target.mark_id = mark
     if (node.kind === 'folder') {
-      const target = createTarget(projectId, parentId, 'folder', node.name)
-      target.description = node.description
-      target.sort = sort
-      target.mark_id = defaultApiStatus(project)
-      store.saveTarget(projectId, target)
-      writeNodes(projectId, target.target_id, node.children, 0)
+      yield target
+      yield* importedTargets(project, target.target_id, node.children)
       continue
     }
-    const target = createTarget(projectId, parentId, 'api', node.name)
-    target.description = node.description
     target.method = node.method
     target.url = node.url
-    target.sort = sort
-    target.mark_id = defaultApiStatus(project)
-    target.request = structuredClone(node.request)
-    target.response = structuredClone(node.response)
+    target.request = node.request
+    target.response = node.response
     target.is_exampled = (node.response.example?.length ?? 0) > 0 ? 1 : 0
-    store.saveTarget(projectId, target)
+    yield target
   }
 }
 
@@ -880,11 +873,7 @@ export function importProjectFile(input: ProjectImportRequest): ProjectImportRes
     if (parsed.intro) project = store.saveProject({ ...project, intro: parsed.intro })
   }
 
-  const rootSort = store
-    .listTargets(project.project_id)
-    .filter((item) => item.parent_id === '0')
-    .reduce((max, item) => Math.max(max, item.sort), 0)
-  writeNodes(project.project_id, '0', parsed.nodes, rootSort)
+  store.appendImportedTargets(project.project_id, importedTargets(project, '0', parsed.nodes))
 
   return {
     project,

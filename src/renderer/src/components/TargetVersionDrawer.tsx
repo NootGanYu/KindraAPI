@@ -4,6 +4,7 @@ import { methodColor } from '@shared/httpMethods'
 import { App as AntApp, Button, Drawer, Empty, Input, Spin, Tag } from 'antd'
 import { HistoryOutlined, TagOutlined } from '@ant-design/icons'
 import type { Target, TargetVersionSummary } from '@shared/types'
+import { useApp } from '../store'
 
 interface Props {
   open: boolean
@@ -35,16 +36,22 @@ export default function TargetVersionDrawer({
   const [editingId, setEditingId] = useState<string | null>(null)
   const [tagDraft, setTagDraft] = useState('')
   const cancelEdit = useRef(false)
+  const session = useRef(0)
+  const listRequest = useRef(0)
 
   const load = useCallback(async (): Promise<void> => {
     if (!projectId || !targetId) return
+    const request = ++listRequest.current
     setLoading(true)
     try {
       const result = await window.api.targets.versions.list(projectId, targetId)
+      if (request !== listRequest.current) return
       if (result.ok) setVersions(result.data)
       else message.error(result.error)
+    } catch (error) {
+      if (request === listRequest.current) message.error((error as Error).message)
     } finally {
-      setLoading(false)
+      if (request === listRequest.current) setLoading(false)
     }
   }, [message, projectId, targetId])
 
@@ -52,23 +59,42 @@ export default function TargetVersionDrawer({
     if (!open) return
     setTab('history')
     setVersions([])
+    setEditingId(null)
+    setTagDraft('')
     void load()
+    return () => {
+      session.current++
+      listRequest.current++
+    }
   }, [open, load])
 
   const restore = (version: TargetVersionSummary): void => {
+    const opened = session.current
+    const { pendingUpdates, baselines } = useApp.getState()
+    const pending = pendingUpdates[targetId]
+    const revision = (pending ?? baselines[targetId])?.revision
+    if (!revision) {
+      message.error('无法确认接口当前版本，请刷新后重试')
+      return
+    }
     modal.confirm({
       title: `恢复到 v${version.version}？`,
-      content: '将恢复该版本的全部可编辑定义，包括接口用例、参数覆盖、断言和自定义属性。当前未保存内容会被覆盖，实体身份及当前运行记录保留，并正式保存恢复结果。',
+      content: (pending ? '该接口已有外部更新，恢复将覆盖这次更新。' : '') +
+        '将恢复该版本的全部可编辑定义，包括接口用例、参数覆盖、断言和自定义属性。当前未保存内容会被覆盖，实体身份及当前运行记录保留，并正式保存恢复结果。',
       okText: '恢复',
       cancelText: '取消',
       onOk: async () => {
+        if (opened !== session.current) return
         const result = await window.api.targets.versions.restore(
           projectId,
           targetId,
-          version.version_id
+          version.version_id,
+          revision
         )
+        if (opened !== session.current) return
         if (!result.ok) {
           message.error(result.error)
+          await useApp.getState().syncTargets()
           return
         }
         onRestored(result.data)
@@ -100,12 +126,14 @@ export default function TargetVersionDrawer({
       closeTag()
       return
     }
+    const opened = session.current
     const result = await window.api.targets.versions.tag(
       projectId,
       targetId,
       version.version_id,
       label
     )
+    if (opened !== session.current) return
     if (!result.ok) {
       message.error(result.error)
       return

@@ -4,9 +4,10 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import * as storage from '../src/main/storage/store'
+import { readEditorTarget } from '../src/main/agent/drafts'
 import { callTool } from '../src/main/mcp/tools'
 import { onTargetChanges, withTargetChanges } from '../src/main/storage/changes'
-import { useApp, hasLocalEdits } from '../src/renderer/src/store'
+import { useApp, hasLocalEdits, beginTreeEdit, saveTreeEdit } from '../src/renderer/src/store'
 import { createApiCase } from '../src/shared/factories'
 import type { TargetChangeEvent, TargetSnapshot } from '../src/shared/targetSync'
 
@@ -23,6 +24,7 @@ async function main(): Promise<void> {
   const failures: unknown[] = []
   const read = async (pid: string, id: string) => ({ ok: true as const, data: storage.readTargetSnapshot(pid, id) })
   const api = { targets: {
+    open: async (pid: string, id: string) => ({ ok: true as const, data: readEditorTarget(pid, id) }),
     read,
     list: async (pid: string) => ({ ok: true as const, data: storage.listTargets(pid) }),
     saveChecked: async (pid: string, target: any, revision: string, op: string) => ({ ok: true as const,
@@ -203,7 +205,140 @@ async function main(): Promise<void> {
     }
     assert.equal(ui().tabs.find(tab => tab.id === id)!.dirty, false)
     assert.equal(ui().drafts[id].cases![0].last_run!.status, 'passed')
-    console.log('PASS runtime updates during a save do not mark the tab dirty')
+    assert.equal(ui().drafts[id].cases![0].last_run!.ran_at, '2026-11-01T00:00:01Z')
+    console.log('PASS runtime updates during a save do not mark the tab dirty or lose the latest run')
+
+    const originalList = api.targets.list
+    let lists = 0, reads = 0
+    api.targets.list = async pid => { lists++; return originalList(pid) }
+    api.targets.read = async (pid, targetId) => { reads++; return originalRead(pid, targetId) }
+    try {
+      const otherSummary = ui().targets.find(item => item.target_id === other)!
+      ui().patchDraft(id, { url: 'https://example.invalid/edited', name: '本地新名称' })
+      await ui().saveTarget(id)
+      await settle()
+      const echo = events.at(-1)!
+      assert.equal(echo.source, 'ui')
+      await ui().syncTargets(echo)
+      assert.equal(lists, 0)
+      assert.equal(reads, 0)
+      assert.equal(ui().targets.find(item => item.target_id === other), otherSummary)
+      assert.deepEqual(ui().targets, storage.listTargets(projectId))
+      console.log('PASS local checked save updates one summary without re-fetching the tree or target')
+
+      ui().closeTab(other)
+      const untouched = ui().targets.find(item => item.target_id === id)
+      await saveTreeEdit(await beginTreeEdit(other), { name: '树内重命名' })
+      await saveTreeEdit(await beginTreeEdit(other), { description: '树内编辑说明' })
+      await settle()
+      assert.equal(lists, 0, 'editing an unopened target must not fetch the whole tree')
+      assert.equal(reads, 2)
+      assert.equal(ui().targets.find(item => item.target_id === id), untouched)
+      assert.deepEqual(ui().targets, storage.listTargets(projectId))
+      assert(!ui().tabs.some(tab => tab.id === other))
+      api.targets.saveChecked = async (pid, payload, revision, op) => {
+        await ui().openTarget(other)
+        ui().patchDraft(other, { description: '等待期间的新输入' })
+        return originalSaveChecked(pid, payload, revision, op)
+      }
+      await saveTreeEdit(await beginTreeEdit(other), { name: '同时打开' })
+      await settle()
+      assert.equal(ui().drafts[other].description, '等待期间的新输入')
+      assert.equal(ui().pendingUpdates[other]?.target?.name, '同时打开')
+      await ui().loadLatest(other)
+      api.targets.saveChecked = originalSaveChecked
+      console.log('PASS tree edits update one summary and protect a tab opened while saving')
+
+      let finishRead!: () => void
+      api.targets.list = async pid => {
+        const captured = await originalList(pid)
+        api.targets.list = originalList
+        await new Promise<void>(resolve => { finishRead = resolve })
+        return captured
+      }
+      const delayed = ui().reloadTargets()
+      await pause()
+      ui().patchDraft(id, { name: '旧索引不得覆盖' })
+      await ui().saveTarget(id)
+      finishRead()
+      await delayed
+      assert.deepEqual(ui().targets, storage.listTargets(projectId))
+
+      api.targets.saveChecked = async (pid, payload, revision, op) => {
+        const saved = await originalSaveChecked(pid, payload, revision, op)
+        ui().patchDraft(id, { description: '保存期间的新输入' })
+        await call('upsert_api', { target_id: id, description: '保存期间的外部更新' })
+        return saved
+      }
+      ui().patchDraft(id, { description: '本次保存' })
+      await ui().saveTarget(id)
+      await settle()
+      assert.equal(ui().drafts[id].description, '保存期间的新输入')
+      assert.equal(ui().baselines[id].target!.description, '本次保存')
+      assert.equal(ui().pendingUpdates[id].target!.description, '保存期间的外部更新')
+      assert.equal(ui().tabs.find(tab => tab.id === id)!.externalSource, 'MCP')
+      assert.equal(hasLocalEdits(id), true)
+      assert.deepEqual(ui().targets, storage.listTargets(projectId))
+      await ui().loadLatest(id)
+      console.log('PASS late tree response and overlapping MCP edit cannot overwrite a newer draft')
+
+      api.targets.saveChecked = async (pid, payload, revision, op) => {
+        ui().closeTab(other)
+        return originalSaveChecked(pid, payload, revision, op)
+      }
+      ui().patchDraft(other, { name: '异步保存完成时标签已关闭' })
+      await ui().saveTarget(other)
+      await settle()
+      assert(!ui().tabs.some(tab => tab.id === other))
+      assert.deepEqual(ui().targets, storage.listTargets(projectId))
+      await ui().openTarget(other)
+      assert.equal(ui().drafts[other].name, '异步保存完成时标签已关闭')
+    } finally {
+      api.targets.list = originalList
+      api.targets.read = originalRead
+      api.targets.saveChecked = originalSaveChecked
+    }
+
+    const modalId = await create('tree-modal')
+    const edit = await beginTreeEdit(modalId)
+    const patch = { name: '弹窗中的输入' }
+    await call('upsert_api', { target_id: modalId, name: '第一次外部更新' })
+    const firstConflict = await saveTreeEdit(edit, patch)
+    assert.equal(firstConflict?.target?.name, '第一次外部更新')
+    assert.equal(storage.getTarget(projectId, modalId)?.name, '第一次外部更新')
+    await call('upsert_api', { target_id: modalId, description: '确认期间的更新' })
+    const secondConflict = await saveTreeEdit(edit, patch, firstConflict!)
+    assert.equal(secondConflict?.target?.description, '确认期间的更新')
+    assert.equal(storage.getTarget(projectId, modalId)?.name, '第一次外部更新')
+    assert.equal(await saveTreeEdit(edit, patch, secondConflict!), null)
+    assert.equal(storage.getTarget(projectId, modalId)?.name, patch.name)
+    assert.equal(storage.getTarget(projectId, modalId)?.description, '确认期间的更新')
+    assert(!ui().tabs.some(tab => tab.id === modalId))
+    const folder = storage.createTargetInProject(projectId, '0', 'folder')
+    const desc = await beginTreeEdit(folder.target_id)
+    await withTargetChanges('mcp', undefined, () => storage.saveTarget(projectId, { ...folder, description: '外部说明' }))
+    await settle()
+    const changed = await saveTreeEdit(desc, { description: '保留我的输入' })
+    assert.equal(changed?.target?.description, '外部说明')
+    await call('delete_apis', { target_ids: [folder.target_id, modalId], confirm: true })
+    assert.equal((await saveTreeEdit(desc, { description: '再次保存' }, changed!))?.target, null)
+    assert.equal((await saveTreeEdit(edit, patch))?.target, null)
+    assert.equal(storage.getTarget(projectId, folder.target_id), null)
+    await assert.rejects(beginTreeEdit(modalId), /删除/)
+    console.log('PASS tree dialogs pin revisions before typing, recheck confirmation, preserve unrelated fields and reject deletion')
+
+    const tabEdit = await beginTreeEdit(other)
+    ui().lockEditing(other, 1)
+    await call('upsert_api', { target_id: other, name: '已打开标签的外部更改' })
+    await saveTreeEdit(tabEdit, { name: '已打开标签的弹窗输入' })
+    ui().lockEditing(other, -1)
+    assert.equal(ui().saveConflict?.id, other)
+    assert.equal(ui().drafts[other].name, '已打开标签的弹窗输入')
+    assert.equal(storage.getTarget(projectId, other)?.name, '已打开标签的外部更改')
+    await ui().loadLatest(other)
+    assert.equal(ui().saveConflict, null)
+    assert.equal(ui().drafts[other].name, '已打开标签的外部更改')
+    console.log('PASS editing an open tab retains the input in its draft and uses the existing conflict dialog')
 
     ui().patchDraft(id, { description: '删除后保留我' })
     await call('upsert_api', { target_id: id, description: '删除前的 MCP 更新' })
