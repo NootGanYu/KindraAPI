@@ -263,7 +263,8 @@ async function main() {
       .first()
     await option.waitFor()
     await option.click()
-    await page.waitForTimeout(200)
+    // 等参数名的联想菜单完成退出动画，再单独检查描述输入框是否触发新菜单。
+    await option.waitFor({ state: 'hidden', timeout: 3000 })
     const desc = section.locator('.design-param-row:not(.is-tail) .design-param-description input').last()
     if ((await desc.inputValue()) !== '电子邮箱') throw new Error('选择字典联想后未写入描述')
     await desc.click()
@@ -437,6 +438,7 @@ async function main() {
       throw new Error('调试页应显示发送按钮')
     }
     await page.locator('.mode-row .segmented').getByText('设计', { exact: true }).click()
+    await page.locator('.req-tabs button').filter({ hasText: 'Body' }).click()
     await page.locator('.bodytypes .ant-radio-wrapper').filter({ hasText: 'raw' }).click()
     await page.locator('.body-view-segmented .ant-segmented-item').filter({ hasText: '示例' }).click()
     await page.locator('.req-body .body-model-bar').getByText('引用模型').click()

@@ -28,6 +28,7 @@ import { withQueryParams, withoutQueryKeys } from '@shared/requestUrl'
 import {
   editableEnvironmentPath,
   joinEnvironmentUrl,
+  nearestServerId,
   splitEnvironmentUrl
 } from '@shared/environmentUrl'
 import { methodColor } from '@shared/httpMethods'
@@ -101,31 +102,6 @@ function validateJson(raw: string): JsonError | null {
     const column = index - before.lastIndexOf('\n')
     return { message, line, column, index }
   }
-}
-
-interface ServerNode {
-  target_id: string
-  parent_id?: string
-  server_id?: string
-}
-
-/** 与发送端保持一致：最近一层显式指定的 server_id 优先。 */
-function nearestServerId(
-  target: ServerNode,
-  drafts: Record<string, ServerNode>,
-  targets: ServerNode[]
-): string {
-  const seen = new Set<string>()
-  let node: ServerNode | undefined = target
-  while (node) {
-    if (seen.has(node.target_id)) break
-    seen.add(node.target_id)
-    if (node.server_id && node.server_id !== '0') return node.server_id
-    const parentId: string | undefined = node.parent_id
-    if (!parentId || parentId === '0') break
-    node = drafts[parentId] ?? targets.find((item) => item.target_id === parentId)
-  }
-  return '0'
 }
 
 const BODY_OPTIONS = [
@@ -330,7 +306,7 @@ export default function RequestEditor({ draft, onChange, mode = 'design', intro,
       message.error(`JSON 结构错误：第 ${problem.line} 行第 ${problem.column} 列`)
     }
     try {
-      const record = await sendActive(draft.target_id)
+      const record = await sendActive(draft.target_id, environmentParts.prefix)
       if (useApp.getState().project?.project_id !== projectId) return record
       if (record.error?.type === 'cancelled') message.info('请求已取消')
       else if (record.status === 'passed') message.success(`请求完成 ${record.response?.code ?? ''}`)
@@ -617,7 +593,7 @@ export default function RequestEditor({ draft, onChange, mode = 'design', intro,
     [draft, drafts, targets]
   )
   const environmentParts = useMemo(
-    () => splitEnvironmentUrl(draft.url ?? '', environment, serverId),
+    () => splitEnvironmentUrl(draft.url ?? '', serverId === undefined ? null : environment, serverId),
     [draft.url, environment, serverId]
   )
   const editableUrl = environmentParts.bound ? environmentParts.path : draft.url ?? ''
@@ -628,11 +604,9 @@ export default function RequestEditor({ draft, onChange, mode = 'design', intro,
     const state = useApp.getState()
     const current = state.drafts[draft.target_id] ?? draft
     const env = state.environments.find((item) => item.env_id === state.currentEnvId) ?? null
-    const parts = splitEnvironmentUrl(
-      current.url ?? '',
-      env,
-      nearestServerId(current, state.drafts, state.targets)
-    )
+    const currentServerId = nearestServerId(current, state.drafts, state.targets)
+    if (currentServerId === undefined) return
+    const parts = splitEnvironmentUrl(current.url ?? '', env, currentServerId)
     if (!parts.bound) return
     const url = joinEnvironmentUrl(parts, parts.path)
     if (url !== (current.url ?? '')) onChange({ url })
@@ -793,7 +767,11 @@ export default function RequestEditor({ draft, onChange, mode = 'design', intro,
             </Dropdown>
           </div>
           <div className="url-input">
-            {environmentParts.bound && environmentParts.prefix ? (
+            {serverId === undefined ? (
+              <button className="text-btn" onClick={() => {
+                void useApp.getState().reloadTargets().catch((error: Error) => message.error(error.message))
+              }}>父目录读取失败，点击重试</button>
+            ) : environmentParts.bound && environmentParts.prefix ? (
               <Tooltip title={`${environmentParts.prefix} · 来自环境「${environment?.name || '当前环境'}」，可在环境管理中修改`}>
                 <span className="url-prefix" aria-label="环境前置地址">{environmentParts.prefix}</span>
               </Tooltip>
@@ -829,12 +807,12 @@ export default function RequestEditor({ draft, onChange, mode = 'design', intro,
 
         {debug ? (
           <div className="send-group">
-            <button className="send-btn" onClick={() => void runAction('send')} disabled={busy}>
+            <button className="send-btn" onClick={() => void runAction('send')} disabled={busy || serverId === undefined}>
               {sending ? '发送中…' : '发送'}
             </button>
             {sending && <button className="cancel-send-btn" onClick={() => void cancelSend().catch(error => message.error(error.message))}>取消发送</button>}
-            <Dropdown menu={sendMenu} trigger={['click']} disabled={busy}>
-              <button className="send-caret" aria-label="发送选项" disabled={busy}>
+            <Dropdown menu={sendMenu} trigger={['click']} disabled={busy || serverId === undefined}>
+              <button className="send-caret" aria-label="发送选项" disabled={busy || serverId === undefined}>
                 <DownOutlined style={{ fontSize: 9 }} />
               </button>
             </Dropdown>

@@ -253,6 +253,8 @@ export interface TargetSummary {
   target_id: string
   target_type: TargetType
   parent_id: string
+  /** 目录的服务选择。旧索引可以缺省，编辑器用 null 标记暂时无法读取的目录。 */
+  server_id?: string | null
   name: string
   description?: string
   method?: string

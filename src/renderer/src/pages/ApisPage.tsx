@@ -1,5 +1,5 @@
 import { AgentCandidateNotice } from '../components/AgentCandidates'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import {
   App as AntApp,
   Button,
@@ -36,7 +36,7 @@ import {
 import type { Target, TargetSummary, TargetTransferMode } from '@shared/types'
 import { UI_SESSION_MODES as MODES, type UiSessionMode as Mode } from '@shared/uiSession'
 import { methodColor, methodLabel } from '@shared/httpMethods'
-import { useApp } from '../store'
+import { useApp, type Tab } from '../store'
 import { getProjectSession, setSessionMode, setSessionSplitDir } from '../session'
 import ApiTree from '../components/ApiTree'
 import RequestEditor from '../components/RequestEditor'
@@ -69,6 +69,86 @@ const ENTRIES = [
 
 type SplitDir = 'vertical' | 'horizontal'
 
+interface FileTabProps {
+  tab: Tab
+  index: number
+  total: number
+  active: boolean
+  isFolder: boolean
+  method?: string
+  pending?: 'deleted' | 'changed'
+  hasCleanOthers: boolean
+  requestClose: (ids: string[]) => void
+}
+
+// 标签栏只渲染状态发生变化的项。右键菜单执行时再收集关闭范围。
+const FileTab = memo(function FileTab({
+  tab, index, total, active, isFolder, method, pending, hasCleanOthers, requestClose
+}: FileTabProps): JSX.Element {
+  const setActive = useApp(s => s.setActive)
+  const closeMatching = (match: (item: Tab, position: number, current: number) => boolean): void => {
+    const tabs = useApp.getState().tabs
+    const current = tabs.findIndex(item => item.id === tab.id)
+    if (current < 0) return
+    requestClose(tabs.filter((item, position) => match(item, position, current)).map(item => item.id))
+  }
+  const items: MenuProps['items'] = [
+    { key: 'close', label: '关闭 (Ctrl+F4)', onClick: () => requestClose([tab.id]) },
+    { key: 'closeOthers', label: '关闭其他标签页', disabled: total < 2,
+      onClick: () => closeMatching(item => item.id !== tab.id) },
+    { key: 'closeAll', label: '关闭所有标签页', onClick: () => closeMatching(() => true) },
+    { key: 'closeUnmodified', label: '关闭未修改标签页', disabled: !hasCleanOthers,
+      onClick: () => closeMatching(item => !item.dirty && item.id !== tab.id) },
+    { type: 'divider' },
+    { key: 'closeLeft', label: '关闭左侧标签页', disabled: index === 0,
+      onClick: () => closeMatching((_, i, current) => i < current) },
+    { key: 'closeRight', label: '关闭右侧标签页', disabled: index === total - 1,
+      onClick: () => closeMatching((_, i, current) => i > current) }
+  ]
+  return (
+    <Dropdown
+      trigger={['contextMenu']}
+      menu={{ items }}
+    >
+      <div
+        data-tab-id={tab.id}
+        className={`filetab${active ? ' active' : ''}`}
+        onClick={() => setActive(tab.id)}
+        role="button"
+        tabIndex={0}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') setActive(tab.id)
+        }}
+      >
+        {tab.dirty ? <span className="red-dot" /> : null}
+        {isFolder ? (
+          <FolderOutlined style={{ fontSize: 12, color: '#a58a58' }} />
+        ) : (
+          <span className="method-text" style={{ color: methodColor(method) }}>
+            {methodLabel(method, true)}
+          </span>
+        )}
+        <span className="tab-name">{tab.name}</span>
+        {tab.syncError ? <span className="tab-sync pending" title={tab.syncError}>待处理</span>
+          : pending === 'deleted' ? <span className="tab-sync pending" title="接口已被删除，本地内容已保留">已删除</span>
+          : pending || tab.externalSource ? <span className="tab-sync pending" title={`${tab.externalSource ?? '外部'} 有待处理更新`}>待处理</span>
+          : tab.syncedBy ? <span className="tab-sync" title={`${tab.syncedBy} 已更新`}>{tab.syncedBy} 已更新</span> : null}
+        <span
+          className="tab-x"
+          role="button"
+          tabIndex={-1}
+          onClick={(event) => {
+            event.stopPropagation()
+            requestClose([tab.id])
+          }}
+        >
+          <CloseOutlined style={{ fontSize: 10 }} />
+        </span>
+      </div>
+    </Dropdown>
+  )
+})
+
 export default function ApisPage(): JSX.Element {
   const { message, modal } = AntApp.useApp()
   const tabs = useApp((s) => s.tabs)
@@ -80,7 +160,7 @@ export default function ApisPage(): JSX.Element {
   const records = useApp((s) => s.records)
   const sendingId = useApp((s) => s.sendingId)
   const setActive = useApp((s) => s.setActive)
-  const closeTab = useApp((s) => s.closeTab)
+  const discardTargets = useApp((s) => s.discardTargets)
   const createTarget = useApp((s) => s.createTarget)
   const deleteTarget = useApp((s) => s.deleteTarget)
   const patchDraft = useApp((s) => s.patchDraft)
@@ -140,10 +220,8 @@ export default function ApisPage(): JSX.Element {
     const el = tabScrollRef.current
     if (!el) return
     setTabOverflow(el.scrollWidth > el.clientWidth + 4)
-    setTabEdges({
-      left: el.scrollLeft > 2,
-      right: el.scrollLeft + el.clientWidth < el.scrollWidth - 2
-    })
+    const left = el.scrollLeft > 2, right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2
+    setTabEdges(prev => prev.left === left && prev.right === right ? prev : { left, right })
   }
 
   useEffect(() => {
@@ -191,23 +269,22 @@ export default function ApisPage(): JSX.Element {
     }
   }, [deleteTarget, message])
 
-  const performClose = (ids: string[]): void => {
-    for (const id of ids) closeTab(id)
+  const performClose = useCallback((ids: string[]): void => {
+    discardTargets(ids)
     setCloseRequest(null)
-  }
+  }, [discardTargets])
 
-  const requestClose = (ids: string[]): void => {
+  const requestClose = useCallback((ids: string[]): void => {
     const unique = [...new Set(ids)]
     if (unique.length === 0) return
-    const dirtyIds = unique.filter(
-      (id) => tabs.find((tab) => tab.id === id)?.dirty
-    )
+    const dirty = new Set(useApp.getState().tabs.filter(tab => tab.dirty).map(tab => tab.id))
+    const dirtyIds = unique.filter(id => dirty.has(id))
     if (dirtyIds.length === 0) {
       performClose(unique)
       return
     }
     setCloseRequest({ ids: unique, dirtyIds })
-  }
+  }, [performClose])
 
   const saveAndClose = async (): Promise<void> => {
     if (!closeRequest) return
@@ -242,46 +319,9 @@ export default function ApisPage(): JSX.Element {
       window.removeEventListener('keydown', onKey)
       offShortcut()
     }
-  }, [activeId, tabs])
+  }, [activeId, requestClose])
 
-  const tabMenuItems = (tab: (typeof tabs)[number]): MenuProps['items'] => {
-    const index = tabs.findIndex((item) => item.id === tab.id)
-    const others = tabs.filter((item) => item.id !== tab.id)
-    const unmodified = others.filter((item) => !item.dirty)
-    return [
-      { key: 'close', label: '关闭 (Ctrl+F4)', onClick: () => requestClose([tab.id]) },
-      {
-        key: 'closeOthers',
-        label: '关闭其他标签页',
-        disabled: others.length === 0,
-        onClick: () => requestClose(others.map((item) => item.id))
-      },
-      {
-        key: 'closeAll',
-        label: '关闭所有标签页',
-        onClick: () => requestClose(tabs.map((item) => item.id))
-      },
-      {
-        key: 'closeUnmodified',
-        label: '关闭未修改标签页',
-        disabled: unmodified.length === 0,
-        onClick: () => requestClose(unmodified.map((item) => item.id))
-      },
-      { type: 'divider' as const },
-      {
-        key: 'closeLeft',
-        label: '关闭左侧标签页',
-        disabled: index <= 0,
-        onClick: () => requestClose(tabs.slice(0, index).map((item) => item.id))
-      },
-      {
-        key: 'closeRight',
-        label: '关闭右侧标签页',
-        disabled: index >= tabs.length - 1,
-        onClick: () => requestClose(tabs.slice(index + 1).map((item) => item.id))
-      }
-    ]
-  }
+  const cleanCount = tabs.filter(tab => !tab.dirty).length
 
   const saveActive = async (): Promise<void> => {
     if (!active) return
@@ -424,53 +464,15 @@ export default function ApisPage(): JSX.Element {
                   }
                 }}
               >
-                {tabs.map((tab) => {
-                  const draft = drafts[tab.id]
-                  const isFolder = draft?.target_type === 'folder'
-                  const tabPending = pendingUpdates[tab.id]
-                  return (
-                    <Dropdown
-                      key={tab.id}
-                      trigger={['contextMenu']}
-                      menu={{ items: tabMenuItems(tab) }}
-                    >
-                      <div
-                        data-tab-id={tab.id}
-                        className={`filetab${tab.id === activeId ? ' active' : ''}`}
-                        onClick={() => setActive(tab.id)}
-                        role="button"
-                        tabIndex={0}
-                        onKeyDown={(event) => {
-                          if (event.key === 'Enter') setActive(tab.id)
-                        }}
-                      >
-                        {tab.dirty ? <span className="red-dot" /> : null}
-                        {isFolder ? (
-                          <FolderOutlined style={{ fontSize: 12, color: '#a58a58' }} />
-                        ) : (
-                          <span className="method-text" style={{ color: methodColor(draft?.method) }}>
-                            {methodLabel(draft?.method, true)}
-                          </span>
-                        )}
-                        <span className="tab-name">{tab.name}</span>
-                        {tab.syncError ? <span className="tab-sync pending" title={tab.syncError}>待处理</span>
-                          : tabPending?.target === null ? <span className="tab-sync pending" title="接口已被删除，本地内容已保留">已删除</span>
-                          : tabPending || tab.externalSource ? <span className="tab-sync pending" title={`${tab.externalSource ?? '外部'} 有待处理更新`}>待处理</span>
-                          : tab.syncedBy ? <span className="tab-sync" title={`${tab.syncedBy} 已更新`}>{tab.syncedBy} 已更新</span> : null}
-                        <span
-                          className="tab-x"
-                          role="button"
-                          tabIndex={-1}
-                          onClick={(event) => {
-                            event.stopPropagation()
-                            requestClose([tab.id])
-                          }}
-                        >
-                          <CloseOutlined style={{ fontSize: 10 }} />
-                        </span>
-                      </div>
-                    </Dropdown>
-                  )
+                {tabs.map((tab, index) => {
+                  const draft = drafts[tab.id] ?? tab.summary
+                  const update = pendingUpdates[tab.id]
+                  return <FileTab
+                    key={tab.id} tab={tab} index={index} total={tabs.length}
+                    active={tab.id === activeId} isFolder={draft?.target_type === 'folder'} method={draft?.method}
+                    pending={update ? (update.target === null ? 'deleted' : 'changed') : undefined}
+                    hasCleanOthers={cleanCount > (tab.dirty ? 0 : 1)} requestClose={requestClose}
+                  />
                 })}
               </div>
               {tabOverflow ? (
@@ -571,9 +573,9 @@ export default function ApisPage(): JSX.Element {
               </Tooltip>
             </div>
 
-            {projectId && activeId && <AgentCandidateNotice projectId={projectId} targetId={activeId} onReview={() => setVersionOpen(true)} />}
+            {projectId && activeId && active && <AgentCandidateNotice projectId={projectId} targetId={activeId} onReview={() => setVersionOpen(true)} />}
             {syncNotice ? <div className="target-sync-banner" role="status"><span>{syncNotice}</span><Button size="small" type="text" onClick={() => useApp.setState({ syncNotice: '' })}>知道了</Button></div> : null}
-            {activeId && (pending || activeTab?.syncError) ? <div className="target-sync-banner" role="status">
+            {activeId && active && (pending || activeTab?.syncError) ? <div className="target-sync-banner" role="status">
               <span>{activeTab?.syncError ? `同步失败：${activeTab.syncError}` : pending?.target === null
                 ? '接口已被删除，本地内容已保留。' : `接口已被 ${activeTab?.externalSource ?? '外部'} 更新，本地编辑已保留。`}</span>
               {activeTab?.syncError ? <Button size="small" onClick={() => void syncAction(() => useApp.getState().syncTargets())}>重试同步</Button>
@@ -585,7 +587,14 @@ export default function ApisPage(): JSX.Element {
                   <span className="muted">可保留草稿继续编辑；保存前需处理冲突</span>
                 </>}
             </div> : null}
-            {!active ? (
+            {!active && activeTab ? (
+              <div className="target-sync-banner" role="status">
+                {activeTab.syncError ? <>
+                  <span>无法打开「{activeTab.name}」：{activeTab.syncError}</span>
+                  <Button size="small" onClick={() => setActive(activeTab.id)}>重试读取</Button>
+                </> : <span>正在读取「{activeTab.name}」…</span>}
+              </div>
+            ) : !active ? (
               <Welcome
                 onCreate={() => void handleCreate('0', 'api')}
                 onImport={() => setImportOpen(true)}

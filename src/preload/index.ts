@@ -144,7 +144,9 @@ const api = {
   targets: {
     onChanged: (callback: (event: unknown) => void) => subscribe('target:changed', callback),
     open: (projectId: string, targetId: string) => invoke('target:open', projectId, targetId),
-    read: (projectId: string, targetId: string) => invoke('target:read', projectId, targetId),
+    draftIds: (projectId: string) => invoke('target:draft-ids', projectId),
+    checkSummaries: (projectId: string, ids: string[]) => invoke('target:check-summaries', projectId, ids),
+    read: (projectId: string, targetId: string, mode?: 'refresh') => invoke('target:read', projectId, targetId, mode),
     saveChecked: (projectId: string, target: unknown, revision: string, operationId: string) =>
       invoke('target:save-checked', projectId, target, revision, operationId),
     saveCopy: (projectId: string, target: unknown) => invoke('target:save-copy', projectId, target),
@@ -224,8 +226,8 @@ const api = {
   },
 
   http: {
-    send: (projectId: string, target: unknown, environmentId?: string, requestId?: string) =>
-      invoke('http:send', projectId, target, environmentId, requestId),
+    send: (projectId: string, target: unknown, environmentId?: string, requestId?: string, displayedPrefix?: string) =>
+      invoke('http:send', projectId, target, environmentId, requestId, displayedPrefix),
     cancel: (requestId: string) => invoke('http:cancel', requestId)
   },
 

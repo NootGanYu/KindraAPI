@@ -1,5 +1,5 @@
 import { cancelRelaunch, requestRelaunch } from './appLifecycle'
-import { readEditorTarget } from './agent/drafts'
+import { listEditorDraftIds, readEditorTarget } from './agent/drafts'
 import { registerAgentIpc } from './agent/ipc'
 import { agentCommands } from './agent/service'
 import { app, clipboard, dialog, ipcMain, shell } from 'electron'
@@ -176,10 +176,14 @@ export function registerIpc(): void {
   handle('project:import:inspect', (filePath: string) => inspectProjectImport(filePath))
   handle('project:import', (input: ProjectImportRequest) => importProjectFile(input), true)
 
-  handle('target:list', (projectId: string) => store.listTargets(projectId))
+  handle('target:list', (projectId: string) => store.listEditorTargets(projectId))
+  handle('target:draft-ids', listEditorDraftIds)
+  handle('target:check-summaries', store.checkEditorSummaries)
   handle('target:get', (projectId: string, targetId: string) => store.getTarget(projectId, targetId))
   handle('target:open', readEditorTarget)
-  handle('target:read', (projectId: string, targetId: string) => store.readTargetSnapshot(projectId, targetId))
+  handle('target:read', (projectId: string, targetId: string, mode?: 'refresh') =>
+    mode === 'refresh' ? store.readEditorFileSnapshot(projectId, targetId) : store.readEditorSnapshot(projectId, targetId)
+  )
   handle('target:save-checked', (projectId: string, target: Target, revision: string, operationId: string) =>
     withTargetChanges('ui', operationId, () => store.saveEditorTargetChecked(projectId, target, revision))
   )
@@ -333,12 +337,12 @@ export function registerIpc(): void {
   handle('settings:save', (settings: AppSettings) => store.saveSettings(settings))
 
   const httpRuns = new Map<string, AbortController>()
-  handle('http:send', async (projectId: string, target: Target, environmentId?: string, requestId?: string) => {
+  handle('http:send', async (projectId: string, target: Target, environmentId?: string, requestId?: string, displayedPrefix?: string) => {
     if (requestId && httpRuns.has(requestId)) throw new Error('请求已在发送')
     const controller = new AbortController()
     if (requestId) httpRuns.set(requestId, controller)
     try {
-      const record: SendRecord = await sendRequest(projectId, target, environmentId, { signal: controller.signal })
+      const record: SendRecord = await sendRequest(projectId, target, environmentId, { signal: controller.signal, displayedPrefix })
       store.addSendRecord(projectId, record)
       return record
     } finally {

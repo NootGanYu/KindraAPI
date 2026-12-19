@@ -36,9 +36,10 @@ function existingDraft(pid: string, id: string): AgentDraft | undefined {
 
 /** Opening a tab needs the saved baseline and only an Agent-owned override. */
 export function readEditorTarget(pid: string, id: string): EditorTarget {
-  const snapshot = store.readTargetSnapshot(pid, id)
-  const draft = snapshot.target?.target_type === 'api' ? existingDraft(pid, id) : undefined
-  return { snapshot, agentDraft: draft?.agent_owned ? { target: draft.target, baseRevision: draft.base_revision } : null }
+  const snapshot = store.readEditorSnapshot(pid, id)
+  const draft = snapshot.target?.target_type === 'folder' ? undefined : existingDraft(pid, id)
+  const restorable = draft?.agent_owned && (snapshot.target || (!draft.new_object && !draft.deleted_object))
+  return { snapshot, agentDraft: restorable ? { target: draft.target, baseRevision: draft.base_revision } : null }
 }
 
 export function getDraft(pid: string, id: string): AgentDraft {
@@ -91,9 +92,18 @@ export function releaseEditorDraft(pid: string, id: string): boolean {
   mirrors.delete(`${pid}:${id}`)
   return true
 }
-export function listAgentDrafts(pid: string): AgentDraft[] {
+/** 只有 Agent 持有的草稿落盘。恢复标签时只读目录，避免传输全部正文。 */
+export function listEditorDraftIds(pid: string): string[] {
   const dir = path.join(projectDir(pid), 'drafts')
-  return fs.existsSync(dir) ? fs.readdirSync(dir).filter(n => n.endsWith('.json')).map(n => getDraft(pid, n.slice(0, -5))) : []
+  try {
+    return fs.readdirSync(dir).filter(name => name.endsWith('.json')).map(name => name.slice(0, -5))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw new Error('无法读取 Agent 草稿目录，请检查后重试')
+  }
+}
+export function listAgentDrafts(pid: string): AgentDraft[] {
+  return listEditorDraftIds(pid).map(id => getDraft(pid, id))
 }
 export function listCandidates(pid: string, targetId?: string): AgentCandidate[] {
   const dir = path.join(projectDir(pid), 'candidates')

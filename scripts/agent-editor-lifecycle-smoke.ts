@@ -7,7 +7,7 @@ import http from 'node:http'
 import * as store from '../src/main/storage/store'
 import { callTool } from '../src/main/mcp/tools'
 import { agentCommands as commands, } from '../src/main/agent/service'
-import { onDraftEvent, readEditorTarget } from '../src/main/agent/drafts'
+import { listEditorDraftIds, onDraftEvent, readEditorTarget } from '../src/main/agent/drafts'
 import { useApp } from '../src/renderer/src/store'
 import { applyRestoredTabs } from '../src/renderer/src/session'
 import { connectAgentDraftSync, flushAgentDrafts } from '../src/renderer/src/agentDraftSync'
@@ -24,9 +24,12 @@ async function main(): Promise<void> {
     paths: async () => ({ ok: true, data: store.getPaths() }),
     agent: Object.fromEntries(Object.entries(commands).map(([name, command]) => [name, async (...args: any[]) => ({ ok: true, data: await (command as any)(...args) })])),
     targets: {
-      list: async (p: string) => ({ ok: true, data: store.listTargets(p) }),
+      list: async (p: string) => ({ ok: true, data: store.listEditorTargets(p) }),
+      checkSummaries: async (p: string, ids: string[]) => ({ ok: true, data: store.checkEditorSummaries(p, ids) }),
+      draftIds: async (p: string) => ({ ok: true, data: listEditorDraftIds(p) }),
       open: async (p: string, id: string) => ({ ok: true, data: readEditorTarget(p, id) }),
-      read: async (p: string, id: string) => ({ ok: true, data: store.readTargetSnapshot(p, id) }),
+      read: async (p: string, id: string, mode?: 'refresh') => ({ ok: true,
+        data: mode === 'refresh' ? store.readEditorFileSnapshot(p, id) : store.readEditorSnapshot(p, id) }),
       saveChecked: async (p: string, draft: typeof target, revision: string) =>
         ({ ok: true, data: store.saveTargetChecked(p, draft, revision) })
     }

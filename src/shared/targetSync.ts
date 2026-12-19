@@ -19,6 +19,12 @@ export interface EditorTarget {
   agentDraft: { target: Target; baseRevision: string | null } | null
 }
 
+/** 未能确认的条目不在任一列表中，保留标签供重试。 */
+export interface EditorSummaryCheck {
+  found: TargetSummary[]
+  deleted: string[]
+}
+
 export type TargetSaveOutcome =
   | { status: 'saved'; target: Target; revision: string }
   | { status: 'conflict' | 'deleted'; target: Target | null; revision: string | null }
@@ -35,19 +41,21 @@ export function targetDefinition(target: Target): Omit<Target, 'updated_at' | 'c
 /** 把已保存内容中的用例运行结果并回待保存的草稿；运行结果不属于用户编辑的定义。 */
 export function preserveCaseRuns(next: Target, saved: Target | null): Target {
   if (!next.cases?.length || !saved) return next
-  return {
-    ...next,
-    cases: next.cases.map((item) => ({
-      ...item,
-      last_run: saved.cases?.find((savedItem) => savedItem.case_id === item.case_id)?.last_run
-    }))
-  }
+  const runs = new Map(saved.cases?.map(item => [item.case_id, item.last_run]))
+  let changed = false
+  const cases = next.cases.map(item => {
+    const last_run = runs.get(item.case_id)
+    if (equalJson(last_run, item.last_run)) return item
+    changed = true
+    return { ...item, last_run }
+  })
+  return changed ? { ...next, cases } : next
 }
 
 // Drafts share most of their subtrees. Match stableJson's treatment of object
 // keys, missing optional properties and JSON array values without constructing
 // two full strings for every keystroke.
-function equalJson(left: unknown, right: unknown): boolean {
+export function equalJson(left: unknown, right: unknown): boolean {
   if (left === right) return true
   if (left == null || right == null || typeof left !== 'object' || typeof right !== 'object') {
     const jsonNull = (v: unknown): boolean => v == null || (typeof v === 'number' && !Number.isFinite(v))
@@ -86,6 +94,7 @@ export function toTargetSummary(t: Target): TargetSummary {
     target_id: t.target_id,
     target_type: t.target_type,
     parent_id: t.parent_id,
+    ...(t.target_type === 'folder' ? { server_id: t.server_id || '0' } : {}),
     name: t.name,
     description: t.description,
     method: t.method,

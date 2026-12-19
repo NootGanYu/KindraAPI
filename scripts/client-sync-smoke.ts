@@ -22,11 +22,13 @@ async function main(): Promise<void> {
   storage.saveMcpConfig(config)
   const events: TargetChangeEvent[] = [], pending = new Set<Promise<void>>()
   const failures: unknown[] = []
-  const read = async (pid: string, id: string) => ({ ok: true as const, data: storage.readTargetSnapshot(pid, id) })
+  const read = async (pid: string, id: string, mode?: 'refresh') => ({ ok: true as const,
+    data: mode === 'refresh' ? storage.readEditorFileSnapshot(pid, id) : storage.readEditorSnapshot(pid, id) })
   const api = { targets: {
     open: async (pid: string, id: string) => ({ ok: true as const, data: readEditorTarget(pid, id) }),
     read,
-    list: async (pid: string) => ({ ok: true as const, data: storage.listTargets(pid) }),
+    list: async (pid: string) => ({ ok: true as const, data: storage.listEditorTargets(pid) }),
+    checkSummaries: async (pid: string, ids: string[]) => ({ ok: true as const, data: storage.checkEditorSummaries(pid, ids) }),
     saveChecked: async (pid: string, target: any, revision: string, op: string) => ({ ok: true as const,
       data: await withTargetChanges('ui', op, () => storage.saveTargetChecked(pid, target, revision)) }),
     reorder: async (pid: string, parentId: string, orderedIds: string[]) => ({ ok: true as const,
@@ -74,17 +76,29 @@ async function main(): Promise<void> {
 
     assert.equal(await ui().refreshProject(), 'current')
     assert.equal(ui().tabs.find(tab => tab.id === id)!.syncedBy, undefined)
+    const unchanged = ui()
+    assert.equal(await ui().refreshProject(), 'current')
+    assert.equal(ui().tabs === unchanged.tabs, true, 'unchanged refresh must not publish new tabs')
+    assert.equal(ui().targets === unchanged.targets, true, 'unchanged refresh must not rebuild the tree')
+    assert.equal(ui().environments === unchanged.environments, true)
+    useApp.setState({ tabs: ui().tabs.map(tab => ({ ...tab, syncedBy: 'MCP' })) })
+    let publications = 0
+    const stop = useApp.subscribe((state, prev) => { if (state.tabs !== prev.tabs) publications++ })
+    try { assert.equal(await ui().refreshProject(), 'current') } finally { stop() }
+    assert.equal(publications, 1, 'all acknowledgements belong to one refresh')
+    assert(ui().tabs.every(tab => !tab.syncedBy))
+    console.log('PASS unchanged refresh preserves references and acknowledges all tabs in a single update')
     const originalRefreshRead = api.targets.read
     try {
-      api.targets.read = async (pid, targetId) => {
-        const result = await originalRefreshRead(pid, targetId)
+      api.targets.read = async (pid, targetId, mode) => {
+        const result = await originalRefreshRead(pid, targetId, mode)
         if (targetId === id) throw new Error('读盘失败')
         return result
       }
       await assert.rejects(ui().refreshProject(), /读盘失败/)
-      api.targets.read = async (pid, targetId) => {
-        const result = await originalRefreshRead(pid, targetId)
-        return targetId === other && result.data.target ? { ...result, data: {
+      api.targets.read = async (pid, targetId, mode) => {
+        const result = await originalRefreshRead(pid, targetId, mode)
+        return targetId === other && result.data?.target ? { ...result, data: {
           ...result.data, revision: 'manual-refresh-test',
           target: { ...result.data.target, description: '手动刷新读到的新内容' }
         } } : result
@@ -143,6 +157,10 @@ async function main(): Promise<void> {
     assert.equal(storage.readTargetSnapshot(projectId, id).revision, revision)
     await ui().saveTarget(id); await settle()
     assert.equal(storage.getTarget(projectId, id)!.cases![0].last_run!.status, 'passed')
+    await ui().refreshProject()
+    const withRun = ui().drafts[id]
+    await ui().refreshProject()
+    assert.equal(ui().drafts[id] === withRun, true, 'identical case results must not republish a draft')
     console.log('PASS runtime-only updates preserve local edits and do not cause definition conflicts')
 
     ui().patchDraft(id, { description: '拖拽后保留本地编辑' })
@@ -159,8 +177,8 @@ async function main(): Promise<void> {
     const originalRead = api.targets.read
     let release: (() => void) | undefined
     let capture: TargetSnapshot | undefined
-    api.targets.read = async (pid, targetId) => {
-      if (targetId !== id || capture) return originalRead(pid, targetId)
+    api.targets.read = async (pid, targetId, mode) => {
+      if (targetId !== id || capture) return originalRead(pid, targetId, mode)
       capture = storage.readTargetSnapshot(pid, targetId)
       await new Promise<void>(resolve => { release = resolve })
       return { ok: true, data: capture! }
@@ -211,7 +229,7 @@ async function main(): Promise<void> {
     const originalList = api.targets.list
     let lists = 0, reads = 0
     api.targets.list = async pid => { lists++; return originalList(pid) }
-    api.targets.read = async (pid, targetId) => { reads++; return originalRead(pid, targetId) }
+    api.targets.read = async (...args) => { reads++; return originalRead(...args) }
     try {
       const otherSummary = ui().targets.find(item => item.target_id === other)!
       ui().patchDraft(id, { url: 'https://example.invalid/edited', name: '本地新名称' })

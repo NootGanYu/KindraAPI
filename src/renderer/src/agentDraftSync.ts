@@ -1,7 +1,7 @@
 import { flushFlowDrafts } from './flowDraftSync'
 import { sameTargetDefinition } from '@shared/targetSync'
 import type { Result } from '@shared/types'
-import { useApp } from './store'
+import { invalidateOpeningTab, useApp } from './store'
 
 let pending: Promise<unknown> = Promise.resolve()
 function enqueue(operation: () => Promise<Result<unknown>>): void {
@@ -36,11 +36,21 @@ export function connectAgentDraftSync(): () => void {
     const state = useApp.getState()
     if (event.records_deleted && event.project_id === state.project?.project_id && !event.draft) {
       projectingMain = true
-      try { const drafts = { ...state.drafts }; delete drafts[event.target_id]; useApp.setState({ drafts, tabs: state.tabs.filter(tab => tab.id !== event.target_id) }) }
+      try { state.closeTab(event.target_id) }
       finally { projectingMain = false }
       return
     }
-    if (!event.draft || event.project_id !== state.project?.project_id || !state.drafts[event.target_id]) return
+    if (!event.draft || event.project_id !== state.project?.project_id) return
+    if (!state.drafts[event.target_id]) {
+      const tab = state.tabs.find(item => item.id === event.target_id)
+      if (tab) {
+        if (tab.dirty !== event.draft.agent_owned) {
+          useApp.setState({ tabs: state.tabs.map(item => item === tab ? { ...tab, dirty: event.draft!.agent_owned } : item) })
+        }
+        invalidateOpeningTab(tab.id)
+      }
+      return
+    }
     const current = state.drafts[event.target_id]
     if (event.previous && !sameTargetDefinition(current, event.previous)) {
       useApp.setState({ syncNotice: 'Agent 应用期间出现新的人工编辑，已保留人工内容，请重新审阅候选。' })

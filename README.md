@@ -161,6 +161,27 @@ npm run test:api-performance -- --bench --packaged   # 运行 release 下已解�
 
 构建后运行 `npm run test:api-save-performance -- --bench`。测试在含 5,000 个接口的项目中修改 URL，测量点击保存到按钮恢复且未保存标记消失的耗时，分别报告第一次和随后 20 次的结果。大接口带有约 1 MiB 的 JSON 请求正文和 100 个旧版本。测试还会在正文末尾写入字段，检查最新快照。加 `--packaged` 可验证已解包的应用。
 
+### API 标签恢复与刷新回归
+
+启动或切换项目时，应用先按索引还原标签和顺序，优先读取当前接口。后台标签在点开时读取，未打开的 Agent 草稿保留未保存标记，退出时继续暂存。打开和刷新接口时，应用会按需核对父目录的服务器配置。若发送前发现服务器前置地址与编辑器显示不符，应用会停止发送，请刷新项目并核对地址。
+
+顶部「刷新项目」会核对接口树、环境、已加载和正在打开的接口。文件被占用或损坏时，可在文件恢复后点「重试读取」。如果项目索引无法读取导致启动失败，可以重试、打开其他项目或退出。
+
+用 `npm run test:session-tabs` 检查服务器继承、并发刷新、关闭重开、项目切换、文件异常和草稿冲突。测试还会检查批量删除时的索引读取次数，并确认 1、10、30、60 个已加载的小接口无变化时，刷新不会重新发布状态或写入会话。
+
+先运行 `npm run build`，再执行以下界面测试。测试会在临时目录创建 5,000 个接口，退出后自动清理。
+
+```bash
+npm run test:session-performance -- --matrix     # 小接口 1、10、30、60 个，混合接口 10、30 个
+npm run test:session-performance -- --check-ui   # 读取重试、重启、右键批量关闭与保存后台草稿
+npm run test:session-performance -- --bench      # 60 个小接口与 30 个混合接口，预热后各测 20 次
+npm run test:session-performance -- --loaded --bench  # 先点开全部 60 个小接口，再测刷新
+```
+
+混合场景中首个接口很小，其余接口各有约 1 MiB 的 JSON。测试记录启动、顶部刷新、刷新期间的最长帧间隔、切回项目和首次点开第二个标签的耗时。刷新计时到出现「项目已是最新」，其余操作计时到 URL 可编辑，均再等两帧。
+
+启动总耗时 `startup` 包含进程启动和自动化连接开销。`navigation` 从页面导航开始计时，`beforeNavigation` 估算此前的耗时。`windowReady` 记录测试程序取得首个窗口的时间，与导航可能重叠。加 `--packaged` 测试已解包的应用，配合 `--baseline <旧版可执行文件路径>` 可在同一台电脑交替测量两个版本，输出中位数、P95 和各次耗时（毫秒）。
+
 ### Rust 原生模块
 
 普通开发可以只用 TypeScript。要启用原生模块，请安装稳定版 Rust 和对应平台的编译工具（macOS 使用 Xcode Command Line Tools，Windows 使用 MSVC C++ Build Tools 和 Windows SDK），再执行以下命令。

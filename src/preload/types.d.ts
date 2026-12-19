@@ -95,7 +95,7 @@ import type {
   MqttSubscription,
   MqttTestOptions
 } from '@shared/mqtt'
-import type { EditorTarget, TargetChangeEvent, TargetSnapshot, TargetSaveOutcome } from '@shared/targetSync'
+import type { EditorSummaryCheck, EditorTarget, TargetChangeEvent, TargetSnapshot, TargetSaveOutcome } from '@shared/targetSync'
 
 export interface SelectedFile {
   path: string
@@ -226,7 +226,10 @@ export interface ApiBridge {
   targets: {
     onChanged(callback: (event: TargetChangeEvent) => void): () => void
     open(projectId: string, targetId: string): Promise<Result<EditorTarget>>
+    draftIds(projectId: string): Promise<Result<string[]>>
+    checkSummaries(projectId: string, ids: string[]): Promise<Result<EditorSummaryCheck>>
     read(projectId: string, targetId: string): Promise<Result<TargetSnapshot>>
+    read(projectId: string, targetId: string, mode: 'refresh'): Promise<Result<TargetSnapshot | null>>
     saveChecked(projectId: string, target: Target, revision: string, operationId: string): Promise<Result<TargetSaveOutcome>>
     saveCopy(projectId: string, target: Target): Promise<Result<Target>>
     list(projectId: string): Promise<Result<TargetSummary[]>>
@@ -317,7 +320,7 @@ export interface ApiBridge {
     save(settings: AppSettings): Promise<Result<AppSettings>>
   }
   http: {
-    send(projectId: string, target: Target, environmentId?: string, requestId?: string): Promise<Result<SendRecord>>
+    send(projectId: string, target: Target, environmentId?: string, requestId?: string, displayedPrefix?: string): Promise<Result<SendRecord>>
     cancel(requestId: string): Promise<Result<boolean>>
   }
   history: {

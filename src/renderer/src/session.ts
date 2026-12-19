@@ -166,7 +166,10 @@ export function connectUiSessionRecorder(): () => void {
       return
     }
     if (!nextId) return
-    if (state.tabs !== prev.tabs || state.activeId !== prev.activeId) {
+    // 名称、同步提示和草稿状态不属于持久化的标签位置。
+    const orderChanged = state.tabs !== prev.tabs && (state.tabs.length !== prev.tabs.length ||
+      state.tabs.some((tab, index) => tab.id !== prev.tabs[index].id))
+    if (orderChanged || state.activeId !== prev.activeId) {
       const project = ensureProjectSession(nextId)
       project.tabs = state.tabs.map((tab) => tab.id)
       project.activeId = state.activeId

@@ -77,6 +77,7 @@ import {
   stableJson,
   toTargetSummary,
   targetDefinition,
+  type EditorSummaryCheck,
   type TargetSaveOutcome,
   type TargetSnapshot
 } from '@shared/targetSync'
@@ -419,6 +420,11 @@ function writeTargetIndex(projectId: string, index: TargetIndex): void {
 
 export function listTargets(projectId: string): TargetSummary[] {
   return readTargetIndex(projectId).items.slice().sort((a, b) => a.sort - b.sort)
+}
+
+/** 工作现场依赖这个索引，不能用空树掩盖暂时的读盘失败。 */
+export function listEditorTargets(projectId: string): TargetSummary[] {
+  return readTargetIndexForWrite(projectId).items.sort((a, b) => a.sort - b.sort)
 }
 
 export function getTarget(projectId: string, targetId: string): Target | null {
@@ -774,8 +780,61 @@ export function appendImportedTargets(projectId: string, targets: Iterable<Targe
 }
 
 export function readTargetSnapshot(projectId: string, targetId: string): TargetSnapshot {
-  const target = getTarget(projectId, targetId)
+  return snapshotOf(getTarget(projectId, targetId))
+}
+
+function snapshotOf(target: Target | null): TargetSnapshot {
   return { target, revision: target ? targetRevision(stableJson(targetDefinition(target))) : null }
+}
+
+function readEditorFile(projectId: string, targetId: string): Target | null {
+  const file = path.join(projectDir(projectId), 'apis', assertId(targetId, 'target_id') + '.json')
+  let target: Target
+  try {
+    target = JSON.parse(fs.readFileSync(file, 'utf8'))
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw new Error('接口文件暂时无法读取，请检查文件后重试', { cause })
+  }
+  if (target?.target_id !== targetId || target.project_id !== projectId ||
+      (target.target_type !== 'api' && target.target_type !== 'folder')) {
+    throw new Error('接口文件与项目索引不一致，请检查文件后重试')
+  }
+  return target
+}
+
+/** 批量刷新时 null 只表示文件缺失，交给 checkEditorSummaries 统一复核。 */
+export function readEditorFileSnapshot(projectId: string, targetId: string): TargetSnapshot | null {
+  const target = readEditorFile(projectId, targetId)
+  return target && snapshotOf(target)
+}
+
+/** 仅在文件和项目索引都没有该接口时，才允许编辑器按已删除处理。 */
+export function readEditorSnapshot(projectId: string, targetId: string): TargetSnapshot {
+  const snapshot = readEditorFileSnapshot(projectId, targetId)
+  if (snapshot) return snapshot
+  if (readTargetIndexForWrite(projectId).items.some(item => item.target_id === targetId)) {
+    throw new Error('接口文件暂时无法读取，请检查文件后重试')
+  }
+  return snapshotOf(null)
+}
+
+/** 同一批缺失文件共享一次最新索引核对。仅回传摘要，避免序列化大正文。 */
+export function checkEditorSummaries(projectId: string, ids: string[]): EditorSummaryCheck {
+  const found: TargetSummary[] = []
+  const missing: string[] = []
+  for (const id of new Set(ids)) {
+    try {
+      const target = readEditorFile(projectId, id)
+      if (target) found.push(toTargetSummary(target))
+      else missing.push(id)
+    } catch {
+      // 文件被占用或损坏时保持未知，单独打开标签时显示错误。
+    }
+  }
+  if (!missing.length) return { found, deleted: [] }
+  const indexed = new Set(readTargetIndexForWrite(projectId).items.map(item => item.target_id))
+  return { found, deleted: missing.filter(id => !indexed.has(id)) }
 }
 
 function targetRevision(definition: string): string {
