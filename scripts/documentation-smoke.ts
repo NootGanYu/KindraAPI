@@ -341,6 +341,13 @@ async function main(): Promise<void> {
     for (const text of ['响应字段说明', '新的状态说明', '待审核', '不在示例中的字段', '未启用也应显示', 'Query 参数', 'order_001', '无请求体', '可为 null', '待补充']) assert(html.includes(text), text)
     assert(html.includes('id="nav-search-input"'), 'share nav renders search input')
     assert(html.includes('data-path="/orders/detail"'), 'share nav exposes api path for search')
+    assert(
+      html.includes('class="top-github"') &&
+        html.includes('href="https://github.com/NootGanYu/KindraAPI"') &&
+        html.includes('target="_blank" rel="noopener noreferrer"') &&
+        html.includes('viewBox="0 0 16 16"'),
+      'share top bar links to the GitHub repository with the GitHub logo'
+    )
     const markdown = await (await fetch(`${base}/download?format=md`)).text()
     assert(markdown.includes('新的状态说明') && markdown.includes('待审核'))
     const openapi: any = await (await fetch(`${base}/download?format=openapi`)).json()
