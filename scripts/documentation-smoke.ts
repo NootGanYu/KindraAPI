@@ -11,7 +11,7 @@ import { buildFieldRows, buildFieldSchema, fieldDocsFromSchema, mergeFieldDocs, 
 import { createCustomAttribute, createDocSettings, createTarget } from '../src/shared/factories'
 import { startMcpServer, stopMcpServer } from '../src/main/mcp/server'
 import { getDocServiceStatus, startDocServer, stopDocServer } from '../src/main/docs/server'
-import { pickLanAddress } from '../src/shared/lanAddress'
+import { parseWindowsIpconfig, pickLanAddress } from '../src/shared/lanAddress'
 import { fillResponseExample } from '../src/shared/responseExample'
 
 async function freePort(): Promise<number> {
@@ -183,6 +183,90 @@ async function main(): Promise<void> {
     '127.0.0.1',
     'link-local-only addresses must fall back to loopback'
   )
+  assert.equal(
+    pickLanAddress([
+      { name: '本地连接', address: '192.168.255.6', family: 'IPv4', netmask: '255.255.255.252' },
+      { name: 'WLAN', address: '192.168.50.159', family: 'IPv4', netmask: '255.255.254.0' }
+    ]),
+    '192.168.50.159',
+    'point-to-point /30 tunnel adapter must not beat physical LAN subnet'
+  )
+  assert.equal(
+    pickLanAddress([
+      {
+        name: '本地连接',
+        address: '192.168.255.6',
+        family: 'IPv4',
+        netmask: '255.255.255.0',
+        description: 'TAP-Windows Adapter V9 for OpenVPN Connect',
+        hasDefaultGateway: true
+      },
+      {
+        name: 'WLAN',
+        address: '192.168.50.159',
+        family: 'IPv4',
+        netmask: '255.255.254.0',
+        description: 'Intel(R) Wi-Fi 6 AX200 160MHz',
+        hasDefaultGateway: true
+      }
+    ]),
+    '192.168.50.159',
+    'virtual adapter description must be excluded even with /24 and default gateway'
+  )
+  assert.equal(
+    pickLanAddress([
+      { name: '以太网', address: '192.168.100.5', family: 'IPv4', netmask: '255.255.255.0', hasDefaultGateway: false },
+      { name: 'WLAN', address: '192.168.50.159', family: 'IPv4', netmask: '255.255.254.0', hasDefaultGateway: true }
+    ]),
+    '192.168.50.159',
+    'physical adapter with default gateway beats isolated adapter without gateway'
+  )
+  assert.equal(
+    pickLanAddress([
+      { name: '本地连接', address: '192.168.255.6', family: 'IPv4', virtual: true, netmask: '255.255.255.0' },
+      { name: '办公网络', address: '192.168.50.159', family: 'IPv4', virtual: false, netmask: '255.255.254.0' }
+    ]),
+    '192.168.50.159',
+    'renamed physical adapter beats virtual adapter flagged by metadata'
+  )
+  const parsedEn = parseWindowsIpconfig([
+    'Windows IP Configuration',
+    '',
+    'Unknown adapter 本地连接:',
+    '',
+    '   Description . . . . . . . . . . . : TAP-Windows Adapter V9 for OpenVPN Connect',
+    '   IPv4 Address. . . . . . . . . . . : 192.168.255.6(Preferred)',
+    '   Default Gateway . . . . . . . . . :',
+    '',
+    'Wireless LAN adapter WLAN:',
+    '',
+    '   Description . . . . . . . . . . . : Intel(R) Wi-Fi 6 AX200 160MHz',
+    '   IPv4 Address. . . . . . . . . . . : 192.168.50.159(Preferred)',
+    '   Default Gateway . . . . . . . . . : fe80::1%17',
+    '                                       192.168.50.1'
+  ].join('\r\n'))
+  assert.equal(parsedEn.get('192.168.255.6')?.description, 'TAP-Windows Adapter V9 for OpenVPN Connect')
+  assert.equal(parsedEn.get('192.168.255.6')?.hasDefaultGateway, false)
+  assert.equal(parsedEn.get('192.168.50.159')?.description, 'Intel(R) Wi-Fi 6 AX200 160MHz')
+  assert.equal(parsedEn.get('192.168.50.159')?.hasDefaultGateway, true)
+  const parsedZh = parseWindowsIpconfig([
+    'Windows IP 配置',
+    '',
+    '未知适配器 本地连接:',
+    '',
+    '   描述. . . . . . . . . . . . . . . : TAP-Windows Adapter V9 for OpenVPN Connect',
+    '   IPv4 地址 . . . . . . . . . . . . : 192.168.255.6(首选)',
+    '   默认网关. . . . . . . . . . . . . :',
+    '',
+    '无线局域网适配器 WLAN:',
+    '',
+    '   描述. . . . . . . . . . . . . . . : Intel(R) Wi-Fi 6 AX200 160MHz',
+    '   IPv4 地址 . . . . . . . . . . . . : 192.168.50.159(首选)',
+    '   默认网关. . . . . . . . . . . . . : 192.168.50.1'
+  ].join('\r\n'))
+  assert.equal(parsedZh.get('192.168.255.6')?.description, 'TAP-Windows Adapter V9 for OpenVPN Connect')
+  assert.equal(parsedZh.get('192.168.255.6')?.hasDefaultGateway, false)
+  assert.equal(parsedZh.get('192.168.50.159')?.hasDefaultGateway, true)
   const rootDocs = normalizeFieldDocs([{ pointer: '', nullable: true, description: '根对象' }, { pointer: '/id', type: 'integer', required: true }])!
   assert.equal(rootDocs[0].pointer, '')
   const rootSchema = buildFieldSchema('{"id":1}', rootDocs).schema
@@ -314,7 +398,8 @@ async function main(): Promise<void> {
           name,
           address: item.address,
           family: item.family,
-          internal: item.internal
+          internal: item.internal,
+          netmask: item.netmask
         }))
       )
     )
