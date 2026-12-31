@@ -1,11 +1,14 @@
 import { ruleCells, rulesToSchema } from '@shared/fieldRules'
 import { optionLabel } from '@shared/customAttributes'
 import {
+  parseWindowsIpconfig,
   pickLanAddress,
   pickShareAddress,
-  type NetworkAddressEntry
+  type NetworkAddressEntry,
+  type WindowsAdapterMeta
 } from '@shared/lanAddress'
 import { documentedRequestExample, modelDocumentationWarnings, resolveDocumentedTarget } from './definition'
+import { execFile } from 'node:child_process'
 import crypto from 'node:crypto'
 import http from 'node:http'
 import os from 'node:os'
@@ -87,15 +90,89 @@ function executeAllowed(ip: string): boolean {
 // Basics
 // ---------------------------------------------------------------------------
 
-function networkEntries(): NetworkAddressEntry[] {
+let winMetaCache = new Map<string, WindowsAdapterMeta>()
+let winMetaSignature = ''
+let winMetaLastAttemptSignature = ''
+let winMetaLastAttemptAt = 0
+let winMetaInFlight: Promise<void> | null = null
+const WIN_META_RETRY_MS = 30_000
+
+function decodeWindowsCommandOutput(buffer: Buffer): string {
+  const utf8 = buffer.toString('utf8')
+  if (!utf8.includes('\uFFFD')) return utf8
+  try {
+    return new TextDecoder('gb18030').decode(buffer)
+  } catch {
+    return utf8
+  }
+}
+
+function rawNetworkEntries(): NetworkAddressEntry[] {
   return Object.entries(os.networkInterfaces()).flatMap(([name, items]) =>
     (items ?? []).map((item) => ({
       name,
       address: item.address,
       family: item.family,
-      internal: item.internal
+      internal: item.internal,
+      netmask: item.netmask
     }))
   )
+}
+
+function networkSignature(entries: NetworkAddressEntry[]): string {
+  return entries
+    .filter((entry) => !entry.internal && (String(entry.family) === 'IPv4' || String(entry.family) === '4'))
+    .map((entry) => `${entry.name}|${entry.address}|${entry.netmask ?? ''}`)
+    .sort()
+    .join('\n')
+}
+
+function refreshWindowsAdapterMeta(force = false): Promise<void> {
+  if (process.platform !== 'win32') return Promise.resolve()
+  const sig = networkSignature(rawNetworkEntries())
+  if (!force && sig === winMetaSignature) return Promise.resolve()
+  if (
+    !force &&
+    sig === winMetaLastAttemptSignature &&
+    Date.now() - winMetaLastAttemptAt < WIN_META_RETRY_MS
+  ) {
+    return Promise.resolve()
+  }
+  if (winMetaInFlight) return winMetaInFlight
+  winMetaLastAttemptSignature = sig
+  winMetaLastAttemptAt = Date.now()
+  winMetaInFlight = new Promise<void>((resolve) => {
+    execFile(
+      'ipconfig',
+      ['/all'],
+      { encoding: 'buffer', timeout: 3000, windowsHide: true },
+      (error, stdout) => {
+        if (!error && stdout) {
+          winMetaCache = parseWindowsIpconfig(decodeWindowsCommandOutput(stdout))
+          winMetaSignature = sig
+        }
+        winMetaInFlight = null
+        resolve()
+      }
+    )
+  })
+  return winMetaInFlight
+}
+
+function networkEntries(): NetworkAddressEntry[] {
+  const entries = rawNetworkEntries()
+  if (process.platform !== 'win32') return entries
+  const sig = networkSignature(entries)
+  if (sig !== winMetaSignature) {
+    void refreshWindowsAdapterMeta()
+  }
+  if (winMetaCache.size === 0) return entries
+  return entries.map((entry) => {
+    const meta = winMetaCache.get(entry.address)
+    return meta
+      ? { ...entry, description: meta.description, hasDefaultGateway: meta.hasDefaultGateway }
+      : entry
+  })
 }
 
 function lanAddress(): string {
@@ -201,6 +278,7 @@ export async function stopDocServer(): Promise<void> {
 
 export async function startDocServer(): Promise<DocServiceStatus> {
   await stopDocServer()
+  await refreshWindowsAdapterMeta(true)
   const config = store.getDocServiceConfig()
   status = {
     enabled: config.enabled,

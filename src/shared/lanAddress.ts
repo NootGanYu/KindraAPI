@@ -3,10 +3,22 @@ export interface NetworkAddressEntry {
   address: string
   internal?: boolean
   family?: string | number
+  netmask?: string
+  description?: string
+  virtual?: boolean
+  hasDefaultGateway?: boolean
+}
+
+export interface WindowsAdapterMeta {
+  description?: string
+  hasDefaultGateway: boolean
 }
 
 const VIRTUAL_ADAPTER =
   /(utun|tun|tap|wintun|wireguard|openvpn|tailscale|zerotier|clash|vpn|ppp|awdl|llw|bridge|gif|stf|docker|veth|vmnet|virtualbox|hyper-?v|vethernet)/i
+
+const VIRTUAL_ADAPTER_DESCRIPTION =
+  /(virtual\s+(?:ethernet|network|miniport|port|adapter)|vmware|vnic|loopback)/i
 
 /**
  * Windows 的 “本地连接* 13 / Local Area Connection* 13” 是 Wi-Fi Direct、
@@ -50,22 +62,125 @@ function isExcludedIpv4(address: string): boolean {
   return false
 }
 
-function isVirtualAdapter(name: string): boolean {
-  return (
+function ipv4PrefixLength(netmask?: string): number | null {
+  if (!netmask) return null
+  const octets = ipv4Octets(netmask)
+  if (!octets) return null
+  let bits = 0
+  let seenZero = false
+  for (const octet of octets) {
+    for (let shift = 7; shift >= 0; shift -= 1) {
+      const bit = (octet >> shift) & 1
+      if (bit === 1) {
+        if (seenZero) return null
+        bits += 1
+      } else {
+        seenZero = true
+      }
+    }
+  }
+  return bits
+}
+
+/** /30、/31、/32 等点对点或单机子网通常是 VPN/隧道，而非物理局域网网段。 */
+function isPointToPointSubnet(netmask?: string): boolean {
+  const prefix = ipv4PrefixLength(netmask)
+  return prefix !== null && prefix >= 30
+}
+
+function isVirtualAdapter(entry: NetworkAddressEntry): boolean {
+  if (entry.virtual === true) return true
+  const { name, description } = entry
+  if (
     VIRTUAL_ADAPTER.test(name) ||
     WINDOWS_VIRTUAL_ADAPTER.test(name) ||
     name.includes('*') ||
     /^lo\d*$/i.test(name)
-  )
+  ) {
+    return true
+  }
+  if (
+    description &&
+    (VIRTUAL_ADAPTER.test(description) || VIRTUAL_ADAPTER_DESCRIPTION.test(description))
+  ) {
+    return true
+  }
+  return false
 }
 
 function adapterScore(entry: NetworkAddressEntry): number {
   let score = 0
-  if (isVirtualAdapter(entry.name)) score -= 200
+  if (isVirtualAdapter(entry)) score -= 200
   else if (PHYSICAL_ADAPTER.test(entry.name)) score += 100
   if (isPrivateIpv4(entry.address)) score += 50
+  if (entry.hasDefaultGateway === true) score += 40
+  if (isPointToPointSubnet(entry.netmask)) score -= 80
   if (isExcludedIpv4(entry.address)) score -= 500
   return score
+}
+
+/**
+ * 解析 Windows `ipconfig /all` 输出（兼容中英文），按 IPv4 地址提取网卡驱动描述与是否存在有效默认网关。
+ * 这样即使 OpenVPN/SSL VPN 把虚拟网卡命名为“本地连接”，也能通过真实驱动描述与网关识别。
+ */
+export function parseWindowsIpconfig(output: string): Map<string, WindowsAdapterMeta> {
+  const result = new Map<string, WindowsAdapterMeta>()
+  let ips: string[] = []
+  let description = ''
+  let hasDefaultGateway = false
+  let inGateway = false
+
+  const flush = (): void => {
+    for (const ip of ips) {
+      result.set(ip, {
+        ...(description ? { description } : {}),
+        hasDefaultGateway
+      })
+    }
+    ips = []
+    description = ''
+    hasDefaultGateway = false
+    inGateway = false
+  }
+
+  for (const rawLine of output.split(/\r?\n/)) {
+    const trimmed = rawLine.trim()
+    if (!trimmed) {
+      inGateway = false
+      continue
+    }
+    if (!/^\s/.test(rawLine)) {
+      if (trimmed.endsWith(':')) flush()
+      else inGateway = false
+      continue
+    }
+    const field = rawLine.match(/^\s+([^:\r\n]+?)\s*:\s*(.*)$/)
+    if (!field) {
+      if (inGateway) {
+        const octets = ipv4Octets(trimmed)
+        if (octets && octets.some((value) => value !== 0)) hasDefaultGateway = true
+      }
+      continue
+    }
+    const label = field[1].replace(/[\s.]+$/g, '')
+    const value = field[2].trim()
+    inGateway = false
+    if (/^(Description|描述)$/i.test(label)) {
+      description = value
+    } else if (/^(IPv4 Address|Autoconfiguration IPv4 Address|IPv4 地址|自动配置 IPv4 地址)$/i.test(label)) {
+      const ipMatch = value.match(/^(\d{1,3}(?:\.\d{1,3}){3})/)
+      if (ipMatch && ipv4Octets(ipMatch[1])) ips.push(ipMatch[1])
+    } else if (/^(Default Gateway|默认网关)$/i.test(label)) {
+      inGateway = true
+      const gwMatch = value.match(/\b(\d{1,3}(?:\.\d{1,3}){3})\b/)
+      if (gwMatch) {
+        const octets = ipv4Octets(gwMatch[1])
+        if (octets && octets.some((item) => item !== 0)) hasDefaultGateway = true
+      }
+    }
+  }
+  flush()
+  return result
 }
 
 function isIpv4(entry: NetworkAddressEntry): boolean {
@@ -83,8 +198,8 @@ export function pickLanAddress(entries: NetworkAddressEntry[]): string {
   )
   const ranked = [...candidates].sort((a, b) => adapterScore(b) - adapterScore(a))
   const chosen =
-    ranked.find((entry) => !isVirtualAdapter(entry.name) && isPrivateIpv4(entry.address)) ??
-    ranked.find((entry) => !isVirtualAdapter(entry.name)) ??
+    ranked.find((entry) => !isVirtualAdapter(entry) && isPrivateIpv4(entry.address)) ??
+    ranked.find((entry) => !isVirtualAdapter(entry)) ??
     ranked[0]
   if (chosen) return chosen.address
 
@@ -102,6 +217,6 @@ export function pickShareAddress(entries: NetworkAddressEntry[]): string {
   const strict = pickLanAddress(entries)
   if (strict !== '127.0.0.1') return strict
   const fallback = entries.filter((entry) => !entry.internal && isIpv4(entry))
-  const chosen = fallback.find((entry) => !isVirtualAdapter(entry.name)) ?? fallback[0]
+  const chosen = fallback.find((entry) => !isVirtualAdapter(entry)) ?? fallback[0]
   return chosen?.address ?? '127.0.0.1'
 }
