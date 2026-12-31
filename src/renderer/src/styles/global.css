@@ -1812,7 +1812,12 @@ body {
   width: 100%; height: 100%; border: none !important; box-shadow: none !important; resize: none;
   padding: 12px 14px; font-family: var(--mono); font-size: 12px; line-height: 1.55; color: #3d352a; background: #fff;
 }
+.json-input-host { display: flex; flex: 1; min-width: 0; min-height: 0; }
 .json-body-input { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; background: #fff; }
+.large-json > .cm-editor { height: 100%; }
+.large-json .cm-editor.cm-focused { outline: none; }
+.large-json .cm-scroller { overflow: auto; font: 12px/1.55 var(--mono); color: #252525; }
+.large-json .cm-content { padding: 10px; }
 .json-body-input.is-readonly { background: #faf8f2; }
 .json-body-input .editor-input.ant-input,
 .json-code-layer {
@@ -5056,6 +5061,8 @@ button {
 .request-pane--design .body-view-segmented { order: -1; margin-right: auto; background: transparent; }
 .request-pane--design .body-view-segmented .ant-segmented-item-selected { box-shadow: none; color: var(--primary-2); }
 .request-pane--design .body-editor-wrap .editor-shell { margin-top: 0; border: 0; }
+.request-pane--design .json-field-panel { max-height: 420px; }
+.request-pane--design .json-input-host .large-json { height: min(42vh, 420px); }
 .json-field-compact { padding: 8px; }
 .json-field-compact .json-field-toolbar, .json-field-compact .json-field-head, .json-field-compact .json-field-value { display: none; }
 .json-field-compact .json-field-row { grid-template-columns: minmax(140px, 1fr) 100px 50px minmax(130px, 1fr) 70px; min-height: 38px; }
@@ -5143,7 +5150,8 @@ button {
 .response-import-editors .response-tool-preview { margin: 0; }
 .resp--design .resp-filled > .body-model-bar { margin: 0 !important; padding: 4px 0; background: transparent; border: 0; }
 .resp--design .resp-filled > .body-model-bar > .muted { display: none; }
-.resp--design .resp-filled > textarea { font-family: var(--font-mono, monospace); font-size: 12px; border-radius: 0 0 3px 3px; }
+.resp--design .json-example-input > textarea { font-family: var(--font-mono, monospace); font-size: 12px; border-radius: 0 0 3px 3px; }
+.json-example-input .large-json { height: min(48vh, 480px); border: 1px solid var(--line-2); border-radius: 0 0 3px 3px; }
 .json-drag-handle { width: 10px; flex: none; opacity: 0; cursor: grab; color: var(--muted-2); }
 .json-field-row:hover .json-drag-handle { opacity: 1; }
 .json-field-name-button { min-width: 18px; text-align: left; cursor: text; }
@@ -5187,6 +5195,11 @@ button {
 .debug-response-code mark { background: #ffedba; color: inherit; }
 .debug-response-code mark.current { background: #f4c77a; outline: 1px solid #bf8b36; }
 .debug-response-code.annotated-response { padding: 0; }
+.debug-response-code.large-json { position: relative; height: 65vh; padding: 0; overflow: hidden; }
+.debug-response-content:has(.large-json),
+.debug-response-body:has(.large-json) { display: flex; flex-direction: column; }
+.debug-response-body:has(.large-json) { flex: 1; min-height: 140px; }
+.debug-response-body .large-json { flex: 1; min-height: 64px; }
 .debug-annot-ln { color: var(--muted-2); }
 .annotated-response:not(.wrap) .debug-annot-json { white-space: pre; overflow-x: auto; }
 .debug-response-search { display: flex; align-items: center; gap: 8px; padding: 6px 0; }

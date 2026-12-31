@@ -164,6 +164,7 @@ export default function SettingsPage(): JSX.Element {
   const [mcpForm, setMcpForm] = useState<McpConfig | null>(mcpConfig)
   const [mcpInfo, setMcpInfo] = useState('')
   const [mcpStdio, setMcpStdio] = useState('')
+  const [mcpPathError, setMcpPathError] = useState('')
   const [debugForm, setDebugForm] = useState<DebugConfig>({ enabled: false, port: 9222 })
   const [debugActive, setDebugActive] = useState<DebugState | null>(null)
 
@@ -250,9 +251,11 @@ export default function SettingsPage(): JSX.Element {
   useEffect(() => {
     void window.api.mcp.infoPath().then((result) => {
       if (result.ok) setMcpInfo(result.data)
+      else setMcpPathError(result.error)
     })
     void window.api.mcp.stdioPath().then((result) => {
       if (result.ok) setMcpStdio(result.data)
+      else setMcpPathError(result.error)
     })
   }, [])
 
@@ -408,14 +411,15 @@ export default function SettingsPage(): JSX.Element {
     if (!result.ok) message.error(result.error)
   }
 
-  const mcpSnippet = JSON.stringify(
+  const useNodeStdio = mcpStdio.endsWith('.cjs')
+  const mcpSnippet = mcpStdio && mcpInfo && JSON.stringify(
     {
       mcpServers: {
         KindraAPI: {
-          command: 'node',
-          args: [mcpStdio || '/path/to/mcp-stdio.cjs'],
+          command: useNodeStdio ? 'node' : mcpStdio,
+          args: useNodeStdio ? [mcpStdio] : [],
           env: {
-            KINDRAAPI_MCP_INFO: mcpInfo || '/path/to/mcp_info.json'
+            KINDRAAPI_MCP_INFO: mcpInfo
           }
         }
       }
@@ -705,7 +709,7 @@ export default function SettingsPage(): JSX.Element {
                   <Button type="primary" icon={<SaveOutlined />} onClick={() => void saveMcpForm()}>
                     保存 MCP 配置
                   </Button>
-                  <Button icon={<CopyOutlined />} onClick={() => void copyText(mcpSnippet)}>
+                  <Button disabled={!mcpSnippet} icon={<CopyOutlined />} onClick={() => void copyText(mcpSnippet)}>
                     复制 Claude Desktop 配置
                   </Button>
                 </Space>
@@ -714,6 +718,7 @@ export default function SettingsPage(): JSX.Element {
                   描述文件：<span className="mono">{mcpInfo || '—'}</span>
                   <br />
                   stdio 入口：<span className="mono">{mcpStdio || '—'}</span>
+                  {mcpStdio && <div>{useNodeStdio ? '使用兼容脚本，客户端需要 Node.js。' : '使用内置程序，无需安装 Node.js。'}连接期间请保持 KindraAPI 运行。</div>}
                 </div>
 
                 <pre
@@ -733,7 +738,7 @@ export default function SettingsPage(): JSX.Element {
                     wordBreak: 'break-all'
                   }}
                 >
-                  {mcpSnippet}
+                  {mcpSnippet || mcpPathError || '正在读取 MCP 配置…'}
                 </pre>
 
                 <Collapse

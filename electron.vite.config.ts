@@ -10,7 +10,10 @@ export default defineConfig({
     resolve: { alias: sharedAlias },
     build: {
       rollupOptions: {
-        input: { index: resolve(__dirname, 'src/main/index.ts') }
+        input: {
+          index: resolve(__dirname, 'src/main/index.ts'),
+          targetHistoryWorker: resolve(__dirname, 'src/main/storage/targetHistoryWorker.ts')
+        }
       }
     }
   },

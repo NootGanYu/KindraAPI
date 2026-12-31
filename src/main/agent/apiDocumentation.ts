@@ -1,5 +1,6 @@
 import type { Target } from '@shared/types'
-import { buildFieldRows, pointerToPath } from '@shared/jsonFields'
+import { documentFields } from '../docs/documentFields'
+import { pointerToPath } from '@shared/jsonFields'
 import { stableJson } from '@shared/targetSync'
 import { assertModelDocumentation } from '../docs/definition'
 import { assertDocumentationPaths, validateFieldExamples } from '../mcp/apiDocumentation'
@@ -41,7 +42,7 @@ export function validateAgentApiDocumentation(target: Target, previous: Target |
       // Raw data exposes known fields too; it cannot be used to omit required business rules.
       if ('raw' in body || 'mode' in body || 'model_id' in body) {
         const final = target.request?.body
-        if (final?.mode === 'json') for (const row of buildFieldRows(final.raw ?? '', final.field_docs ?? []).exportedRows) if (!row.synthetic) submitted.add(`body.${row.path}`)
+        if (final?.mode === 'json') for (const row of documentFields(final.raw ?? '', final.field_docs ?? [])) if (!row.synthetic) submitted.add(`body.${row.path}`)
       }
       if (target.request?.body.model_id) assertModelDocumentation(target.project_id, target.request.body.model_id)
     }
@@ -55,7 +56,7 @@ export function validateAgentApiDocumentation(target: Target, previous: Target |
         validateFieldExamples(final.raw, final.field_docs ?? [], 'response')
       }
       for (const doc of example.field_docs ?? []) if (doc.pointer) submitted.add(`response.${pointerToPath(doc.pointer)}`)
-      if (final) for (const row of buildFieldRows(final.raw ?? '', final.field_docs ?? []).exportedRows) if (!row.synthetic) submitted.add(`response.${row.path}`)
+      if (final) for (const row of documentFields(final.raw ?? '', final.field_docs ?? [])) if (!row.synthetic) submitted.add(`response.${row.path}`)
       if (final?.expect?.model_id) assertModelDocumentation(target.project_id, final.expect.model_id)
     }
   }

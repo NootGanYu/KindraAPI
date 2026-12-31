@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { App as AntApp, Button, Dropdown, Input, Modal, Popover, Tooltip, Tree } from 'antd'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { App as AntApp, Button, Dropdown, Input, Popover, Tooltip, Tree } from 'antd'
 import type { DataNode } from 'antd/es/tree'
-import type { InputRef, MenuProps } from 'antd'
+import type { MenuProps } from 'antd'
 import {
   ApiOutlined,
   ArrowsAltOutlined,
@@ -34,10 +34,11 @@ import {
 } from '@ant-design/icons'
 import type { TargetSummary, TargetTransferMode } from '@shared/types'
 import { methodColor, methodLabel } from '@shared/httpMethods'
-import { useApp } from '../store'
+import { beginTreeEdit, useApp, type TreeEdit } from '../store'
 import { getProjectSession, setTreeExpanded, setTreeScrollTop } from '../session'
 import { useRefreshFeedback } from '../useRefreshFeedback'
-import ApiDescriptionDialog from './ApiDescriptionDialog'
+import TreeEditDialog from './TreeEditDialog'
+import { TargetEditScope } from './TargetEditScope'
 
 interface Props {
   onCreate: (parentId: string, type: 'folder' | 'api') => Promise<void>
@@ -51,6 +52,7 @@ interface TreeNode extends DataNode {
 }
 
 type Filter = 'all' | 'api' | 'folder'
+const TREE_ITEM_HEIGHT = 33 // 29px content plus Ant Tree's 4px row spacing
 
 type DropMode = 'before' | 'inside' | 'after'
 
@@ -118,15 +120,15 @@ function buildTree(items: TargetSummary[], ascending: boolean): TreeNode[] {
   return build('0')
 }
 
-export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Props): JSX.Element {
+export default memo(ApiTree)
+
+function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Props): JSX.Element {
   const { modal, message } = AntApp.useApp()
   const targets = useApp((s) => s.targets)
   const projectId = useApp((s) => s.project?.project_id ?? null)
   const activeId = useApp((s) => s.activeId)
   const openTarget = useApp((s) => s.openTarget)
   const reloadTargets = useApp((s) => s.reloadTargets)
-  const renameTarget = useApp((s) => s.renameTarget)
-  const describeTarget = useApp((s) => s.describeTarget)
   const reorderTargets = useApp((s) => s.reorderTargets)
   const [keyword, setKeyword] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
@@ -144,11 +146,13 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
   // 搜索态的展开集合只影响当前视图，不写入会话；清空搜索后恢复原目录树。
   const [searchExpanded, setSearchExpanded] = useState<React.Key[] | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const treeRef = useRef<React.ElementRef<typeof Tree>>(null)
+  // Keep the very first render bounded, before ResizeObserver reports the panel size.
+  const [treeHeight, setTreeHeight] = useState(400)
   const [newOpen, setNewOpen] = useState(false)
-  const [renaming, setRenaming] = useState<TargetSummary | null>(null)
-  const [renameValue, setRenameValue] = useState('')
-  const renameInput = useRef<InputRef>(null)
-  const [describing, setDescribing] = useState<TargetSummary | null>(null)
+  const [editing, setEditing] = useState<(TreeEdit & { field: 'name' | 'description' }) | null>(null)
+  const editRequest = useRef(0)
+  useEffect(() => () => { editRequest.current++ }, [projectId])
   const [selectedKeys, setSelectedKeys] = useState<string[]>(() => (activeId ? [activeId] : []))
   const [dropHint, setDropHint] = useState<DropHint | null>(null)
   const [dragging, setDragging] = useState(false)
@@ -159,30 +163,33 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
   const dragBadgeRef = useRef<HTMLDivElement | null>(null)
   const dragPointRef = useRef({ x: 0, y: 0 })
 
+  const targetById = useMemo(
+    () => new Map(targets.map((item) => [item.target_id, item])),
+    [targets]
+  )
   const filtered = useMemo(() => {
     const kw = keyword.trim().toLowerCase()
-    let list = targets
-    if (filter === 'api') list = list.filter((item) => item.target_type === 'api')
-    if (filter === 'folder') list = list.filter((item) => item.target_type === 'folder')
-    if (!kw) return list
+    if (!kw && filter === 'all') return targets
     const keep = new Set<string>()
-    const byId = new Map(list.map((item) => [item.target_id, item]))
-    for (const item of list) {
+    for (const item of targets) {
+      if (filter !== 'all' && filter !== item.target_type) continue
       if (
+        !kw ||
         item.name.toLowerCase().includes(kw) ||
         (item.url ?? '').toLowerCase().includes(kw) ||
         (item.method ?? '').toLowerCase().includes(kw)
       ) {
         keep.add(item.target_id)
-        let parent = byId.get(item.parent_id)
-        while (parent) {
+        // Even an API-only search needs the path from each result to the root.
+        let parent = targetById.get(item.parent_id)
+        while (parent && !keep.has(parent.target_id)) {
           keep.add(parent.target_id)
-          parent = byId.get(parent.parent_id)
+          parent = targetById.get(parent.parent_id)
         }
       }
     }
-    return list.filter((item) => keep.has(item.target_id))
-  }, [targets, keyword, filter])
+    return targets.filter((item) => keep.has(item.target_id))
+  }, [targets, targetById, keyword, filter])
 
   const treeData = useMemo(() => buildTree(filtered, ascending), [filtered, ascending])
   // treeData 覆盖「当前过滤下可达」的全部节点（含折叠子项），排除被过滤掉的嵌套项。
@@ -265,11 +272,6 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
     return order
   }, [targets, ascending])
 
-  const targetById = useMemo(
-    () => new Map(targets.map((item) => [item.target_id, item])),
-    [targets]
-  )
-
   const isInside = (nodeId: string, ancestorId: string): boolean => {
     let current = targetById.get(nodeId)
     while (current) {
@@ -331,16 +333,24 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
     setSearchExpanded(null)
   }, [keyword])
 
-  useEffect(() => {
-    const saved = getProjectSession(projectId)
-    setExpanded(saved.expanded ? saved.expanded : null)
+  useLayoutEffect(() => {
     const el = scrollRef.current
     if (!el) return
-    // 列表渲染后的下一帧再恢复滚动位置。
-    requestAnimationFrame(() => {
-      el.scrollTop = saved.treeScrollTop
+    const observer = new ResizeObserver(([entry]) => {
+      const height = Math.floor(entry.contentRect.height)
+      if (height > 0) setTreeHeight(height)
     })
-  }, [projectId])
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
+  // The search list has its own scroll container. Its pending scroll events
+  // must never overwrite the position of the unfiltered project tree.
+  const hasRows = treeData.length > 0
+  useLayoutEffect(() => {
+    if (!hasRows) return
+    treeRef.current?.scrollTo(searching ? 0 : getProjectSession(projectId).treeScrollTop)
+  }, [projectId, keyword, searching, hasRows])
 
   const applyExpanded = (next: React.Key[] | null): void => {
     setExpanded(next)
@@ -398,24 +408,13 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
     })
   }
 
-  const openRename = (item: TargetSummary): void => {
-    setRenaming(item)
-    setRenameValue(item.name)
-  }
-
-  const submitRename = async (): Promise<void> => {
-    if (!renaming) return
-    const name = renameValue.trim()
-    if (!name) {
-      message.warning('名称不能为空')
-      return
-    }
-    try {
-      await renameTarget(renaming.target_id, name)
-      setRenaming(null)
-    } catch (error) {
-      message.error((error as Error).message)
-    }
+  const openEdit = (item: TargetSummary, field: 'name' | 'description'): void => {
+    const request = ++editRequest.current
+    void beginTreeEdit(item.target_id).then(edit => {
+      if (request === editRequest.current && edit.projectId === projectId) setEditing({ ...edit, field })
+    }).catch((error: Error) => {
+      if (request === editRequest.current) message.error(error.message)
+    })
   }
 
   const toggleCollapse = (): void => {
@@ -603,12 +602,12 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
           icon: <CopyOutlined />,
           onClick: () => onTransfer(item, 'copy')
         },
-        { key: 'edit', label: '编辑', icon: <EditOutlined />, onClick: () => openRename(item) },
+        { key: 'edit', label: '编辑', icon: <EditOutlined />, onClick: () => openEdit(item, 'name') },
         {
           key: 'describe',
           label: '编辑说明',
           icon: <FileMarkdownOutlined />,
-          onClick: () => setDescribing(item)
+          onClick: () => openEdit(item, 'description')
         },
         { type: 'divider' as const },
         { key: 'delete', label: '删除', icon: <DeleteOutlined />, danger: true, onClick: () => handleDelete(item) }
@@ -634,7 +633,7 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
         icon: <CopyOutlined />,
         onClick: () => onTransfer(item, 'copy')
       },
-      { key: 'edit', label: '编辑', icon: <EditOutlined />, onClick: () => openRename(item) },
+      { key: 'edit', label: '编辑', icon: <EditOutlined />, onClick: () => openEdit(item, 'name') },
       { type: 'divider' as const },
       { key: 'delete', label: '删除', icon: <DeleteOutlined />, danger: true, onClick: () => handleDelete(item) }
     ]
@@ -647,7 +646,7 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
     return (
       <div
         className={`tree-node${hint ? ` is-drop-${hint}` : ''}`}
-        onDoubleClick={() => openRename(item)}
+        onDoubleClick={() => openEdit(item, 'name')}
       >
         {item.target_type === 'folder' ? (
           <FolderOutlined style={{ color: '#a58a58', fontSize: 14 }} />
@@ -666,7 +665,16 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
               />
             </Dropdown>
           ) : null}
-          <Dropdown menu={{ items: rowMenu(item) }} trigger={['click']}>
+          <Dropdown
+            menu={{
+              items: rowMenu(item),
+              onClick: ({ key, domEvent }) => {
+                // 菜单是 Portal，编辑动作冒泡到树节点会额外打开标签并抢走焦点。
+                if (key === 'edit' || key === 'describe') domEvent.stopPropagation()
+              }
+            }}
+            trigger={['click']}
+          >
             <Button
               size="small"
               type="text"
@@ -800,19 +808,20 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
         </Tooltip>
       </div>
 
-      <div
-        className="tree-scroll"
-        ref={scrollRef}
-        onScroll={(event) => {
-          if (projectId) setTreeScrollTop(projectId, event.currentTarget.scrollTop)
-        }}
-      >
+      <div className="tree-scroll" ref={scrollRef}>
         {treeData.length === 0 ? (
           <div className="muted" style={{ padding: 12, fontSize: 12 }}>
             暂无接口，点击上方按钮新建。
           </div>
         ) : (
           <Tree
+            key={searching ? 'search' : 'project'}
+            ref={treeRef}
+            height={treeHeight}
+            itemHeight={TREE_ITEM_HEIGHT}
+            onScroll={(event) => {
+              if (projectId && !searching) setTreeScrollTop(projectId, event.currentTarget.scrollTop)
+            }}
             blockNode
             showIcon={false}
             multiple
@@ -836,36 +845,11 @@ export default function ApiTree({ onCreate, onDelete, onShare, onTransfer }: Pro
         )}
       </div>
 
-      <ApiDescriptionDialog
-        open={describing !== null}
-        value={describing?.description ?? ''}
-        onClose={() => setDescribing(null)}
-        onCommit={(html) => {
-          if (!describing) return
-          const id = describing.target_id
-          setDescribing(null)
-          void describeTarget(id, html).catch((error: Error) => message.error(error.message))
-        }}
-      />
-
-      <Modal
-        title="编辑"
-        open={renaming !== null}
-        okText="确定"
-        cancelText="取消"
-        onOk={() => void submitRename()}
-        onCancel={() => setRenaming(null)}
-        afterOpenChange={(open) => { if (open) renameInput.current?.focus({ cursor: 'all' }) }}
-        destroyOnClose
-      >
-        <Input
-          ref={renameInput}
-          value={renameValue}
-          placeholder="名称"
-          onChange={(event) => setRenameValue(event.target.value)}
-          onPressEnter={() => void submitRename()}
-        />
-      </Modal>
+      {editing && (
+        <TargetEditScope id={editing.target.target_id}>
+          <TreeEditDialog edit={editing} onClose={() => setEditing(null)} />
+        </TargetEditScope>
+      )}
 
       {dragging && dragGroupSize > 1 ? (
         <div

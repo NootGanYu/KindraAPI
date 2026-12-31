@@ -14,7 +14,7 @@ import {
 } from '@ant-design/icons'
 import type { Project } from '@shared/types'
 import { useNavigate } from 'react-router-dom'
-import { useApp } from '../store'
+import { sameProjectSession, useApp } from '../store'
 import { useRefreshFeedback } from '../useRefreshFeedback'
 import ProjectImportModal from './ProjectImportModal'
 
@@ -47,13 +47,14 @@ export default function TopBar(): JSX.Element {
 
   const refresh = (): void => {
     void runRefreshFeedback(async () => {
+      const before = useApp.getState()
       try {
         const result = await refreshProject()
         if (result === 'updated') message.success('项目已更新')
         if (result === 'current') message.success('项目已是最新')
         if (result === 'pending') message.warning('刷新完成，有外部更新待处理，未保存的草稿已保留')
       } catch (error) {
-        if (useApp.getState().project === project) {
+        if (sameProjectSession(before, useApp.getState())) {
           message.error(`项目刷新失败：${(error as Error).message}`)
         }
       }
@@ -217,8 +218,7 @@ export default function TopBar(): JSX.Element {
             onClick: ({ key }) => {
               if (key === '__new') setProjectModal(true)
               else if (key === '__import') setImportModal(true)
-              else if (key !== project?.project_id)
-                void selectProject(key).catch((error: Error) => message.error(error.message))
+              else void selectProject(key).catch((error: Error) => message.error(error.message))
             }
           }}
         >

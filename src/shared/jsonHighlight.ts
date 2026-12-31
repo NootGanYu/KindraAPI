@@ -1,8 +1,13 @@
 /**
  * 把 JSON 文本渲染为带 key/string/number/literal 颜色标记的 HTML。
+ * 大文本编辑器传入 mark 回调时只报告标记范围，省去 HTML 拼接。
  * 函数保持自包含（无模块依赖），以便分享页把同一实现注入浏览器脚本。
  */
-export function highlightJsonHtml(text: string, response = false): string {
+export function highlightJsonHtml(
+  text: string,
+  response = false,
+  mark?: (from: number, to: number, className: string) => void
+): string {
   const escapeHtml = (value: string): string =>
     value
       .replace(/&/g, '&amp;')
@@ -17,7 +22,7 @@ export function highlightJsonHtml(text: string, response = false): string {
   let statusOffset = -1
   let match: RegExpExecArray | null
   while ((match = tokenPattern.exec(text))) {
-    out += escapeHtml(text.slice(cursor, match.index))
+    if (!mark) out += escapeHtml(text.slice(cursor, match.index))
     const token = match[0]
     let cls = 'literal'
     if (token.startsWith('"')) {
@@ -37,9 +42,10 @@ export function highlightJsonHtml(text: string, response = false): string {
       if (/^"?2\d\d"?$/.test(token)) cls += ' response-ok'
       if (/^"?[45]\d\d"?$/.test(token)) cls += ' response-error'
     }
-    out += `<span class="json-code-${cls}">${escapeHtml(token)}</span>`
+    if (mark) mark(match.index, match.index + token.length, 'json-code-' + cls)
+    else out += `<span class="json-code-${cls}">${escapeHtml(token)}</span>`
     cursor = match.index + token.length
   }
   out += escapeHtml(text.slice(cursor))
-  return out
+  return mark ? '' : out
 }

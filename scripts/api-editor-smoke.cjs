@@ -51,6 +51,7 @@ async function main() {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const base = `http://127.0.0.1:${server.address().port}`
   const url = page.locator('.url-input input')
+  await page.locator('.mode-row .segmented').getByText('设计', { exact: true }).click()
   await url.fill(`${base}/design-enter`)
   await url.press('Enter')
   assert.equal(requests.length, 0, 'design Enter must not send')
@@ -118,6 +119,7 @@ async function main() {
   await page.screenshot({ path: path.join(artifacts, 'design.png') })
   console.log('PASS design: sticky URL, five tabs, response headers/settings/validation/default/delete')
   await page.locator('.mode-row .segmented').getByText('调试', { exact: true }).click()
+  await page.locator('.req-tabs').getByRole('tab', { name: 'Body', exact: true }).click()
   await page.locator('.bodytypes .ant-radio-wrapper').filter({ hasText: 'raw' }).click()
   await page.locator('.raw-format').click()
   await page.locator('.ant-select-dropdown:visible').getByText('XML', { exact: true }).click()

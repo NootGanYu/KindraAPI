@@ -44,7 +44,10 @@ export function redactEvidence<T>(value: T, seeds: unknown[] = [], projection: E
   const collect = (value: unknown, key = ''): void => {
     if (sensitive.test(key)) remember(value)
     if (typeof value === 'string') {
-      try { collect(JSON.parse(value)); } catch { /* plain text */ }
+      // Encoded strings can themselves contain a JSON body or query parameters.
+      if (/^\s*["{[]/.test(value)) {
+        try { collect(JSON.parse(value)) } catch { /* plain text */ }
+      }
       for (const match of value.matchAll(/(?:[?&]|\b)(?:token|password|secret|api_key|access_token)=([^&\s]+)/gi)) {
         try { remember(decodeURIComponent(match[1])) } catch { remember(match[1]) }
       }
@@ -74,10 +77,12 @@ export function redactEvidence<T>(value: T, seeds: unknown[] = [], projection: E
     // Script source can contain inline credentials. Keep definition revisions, not executable source, in evidence.
     if (/^(script|pre_script|post_script)$/.test(key) && typeof value === 'string' && value) return HIDDEN
     if (typeof value === 'string') {
-      try {
-        const decoded: unknown = JSON.parse(value)
-        if (decoded && typeof decoded === 'object') return JSON.stringify(project(decoded))
-      } catch { /* plain text */ }
+      if (/^\s*[{[]/.test(value)) {
+        try {
+          const decoded: unknown = JSON.parse(value)
+          if (decoded && typeof decoded === 'object') return JSON.stringify(project(decoded))
+        } catch { /* plain text */ }
+      }
       let text = value
       for (const secret of ordered) text = text.split(secret).join(HIDDEN)
       return text.replace(/((?:token|password|secret|api[_-]?key|authorization|cookie)\s*[:=]\s*)[^\s,;]+/gi, `$1${HIDDEN}`)

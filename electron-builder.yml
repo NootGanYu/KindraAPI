@@ -27,6 +27,13 @@ asar: true
 afterPack: scripts/after-pack.cjs
 
 mac:
+  extraResources:
+    - from: resources/native/darwin-${arch}/mqtt-export.node
+      to: native/mqtt-export.node
+    - from: resources/native/darwin-${arch}/json-fields.node
+      to: native/json-fields.node
+    - from: resources/native/darwin-${arch}/kindra-mcp
+      to: native/kindra-mcp
   icon: resources/icon.icns
   category: public.app-category.developer-tools
   identity: null
@@ -38,6 +45,13 @@ mac:
   artifactName: ${productName}-${version}-mac-${arch}.${ext}
 
 win:
+  extraResources:
+    - from: resources/native/win32-${arch}/mqtt-export.node
+      to: native/mqtt-export.node
+    - from: resources/native/win32-${arch}/json-fields.node
+      to: native/json-fields.node
+    - from: resources/native/win32-${arch}/kindra-mcp.exe
+      to: native/kindra-mcp.exe
   icon: resources/icon.ico
   target:
     - target: nsis

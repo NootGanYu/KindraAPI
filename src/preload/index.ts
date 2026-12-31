@@ -143,7 +143,10 @@ const api = {
 
   targets: {
     onChanged: (callback: (event: unknown) => void) => subscribe('target:changed', callback),
-    read: (projectId: string, targetId: string) => invoke('target:read', projectId, targetId),
+    open: (projectId: string, targetId: string) => invoke('target:open', projectId, targetId),
+    draftIds: (projectId: string) => invoke('target:draft-ids', projectId),
+    checkSummaries: (projectId: string, ids: string[]) => invoke('target:check-summaries', projectId, ids),
+    read: (projectId: string, targetId: string, mode?: 'refresh') => invoke('target:read', projectId, targetId, mode),
     saveChecked: (projectId: string, target: unknown, revision: string, operationId: string) =>
       invoke('target:save-checked', projectId, target, revision, operationId),
     saveCopy: (projectId: string, target: unknown) => invoke('target:save-copy', projectId, target),
@@ -181,8 +184,8 @@ const api = {
         invoke('target:versions:list', projectId, targetId),
       get: (projectId: string, targetId: string, versionId: string) =>
         invoke('target:versions:get', projectId, targetId, versionId),
-      restore: (projectId: string, targetId: string, versionId: string) =>
-        invoke('target:versions:restore', projectId, targetId, versionId),
+      restore: (projectId: string, targetId: string, versionId: string, expectedRevision: string) =>
+        invoke('target:versions:restore', projectId, targetId, versionId, expectedRevision),
       tag: (projectId: string, targetId: string, versionId: string, label: string) =>
         invoke('target:versions:tag', projectId, targetId, versionId, label)
     },
@@ -223,8 +226,8 @@ const api = {
   },
 
   http: {
-    send: (projectId: string, target: unknown, environmentId?: string, requestId?: string) =>
-      invoke('http:send', projectId, target, environmentId, requestId),
+    send: (projectId: string, target: unknown, environmentId?: string, requestId?: string, displayedPrefix?: string) =>
+      invoke('http:send', projectId, target, environmentId, requestId, displayedPrefix),
     cancel: (requestId: string) => invoke('http:cancel', requestId)
   },
 

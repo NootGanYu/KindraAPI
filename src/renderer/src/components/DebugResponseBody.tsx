@@ -3,6 +3,7 @@ import { App, Input, Select, Tooltip } from 'antd'
 import { CopyOutlined, DownloadOutlined, SearchOutlined, CloseOutlined, EnterOutlined, UpOutlined, DownOutlined } from '@ant-design/icons'
 import { JsonView, PreviewView } from './ResponseViews'
 import { isJsonText } from './JsonCode'
+import LargeJsonEditor, { LARGE_JSON_CHARS } from './LargeJsonEditor'
 import { highlightJsonHtml } from '@shared/jsonHighlight'
 import { buildAnnotatedJsonLines, descriptionByPath } from '@shared/annotatedJson'
 import ComparisonSplit from './ComparisonSplit'
@@ -15,6 +16,30 @@ const formats = ['Auto', 'JSON', 'XML', 'HTML', 'Text']
 const encodings = ['utf-8', 'gb2312', 'gbk', 'gb18030', 'iso-8859-1']
 const ANNOTATED_MAX_LINES = 2000
 const ANNOTATED_MAX_CHARS = 256 * 1024
+
+function findMatches(text: string, query: string): number[] {
+  const list: number[] = []
+  if (!query || query.length > text.length) return list
+  if (query.length > 16000) {
+    // Pasting a large fragment can exceed the regexp engine's pattern size limit.
+    const lower = text.toLowerCase(), needle = query.toLowerCase()
+    const sameOffsets = lower.length === text.length && needle.length === query.length
+    const haystack = sameOffsets ? lower : text
+    for (let start = 0; list.length < 5000;) {
+      const index = haystack.indexOf(sameOffsets ? needle : query, start)
+      if (index < 0) break
+      list.push(index)
+      start = index + query.length
+    }
+  } else {
+    const literal = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu')
+    for (const found of text.matchAll(literal)) {
+      list.push(found.index)
+      if (list.length === 5000) break
+    }
+  }
+  return list
+}
 
 function formatted(text: string, format: string, mime: string): { text: string; json?: unknown } {
   const type = format === 'Auto' ? mime : format.toLowerCase()
@@ -50,30 +75,34 @@ export default function DebugResponseBody({ body, mime, base64, charset, filenam
   const [query, setQuery] = useState('')
   const [match, setMatch] = useState(0)
   const container = useRef<HTMLDivElement>(null)
-  const bytes = useMemo(() => base64 ? Uint8Array.from(atob(base64), c => c.charCodeAt(0)) : undefined, [base64])
+  const revealMatch = useRef<(index: number) => void>(null)
+  const bytes = useMemo(() => {
+    if (!base64) return undefined
+    const binary = atob(base64)
+    const data = new Uint8Array(binary.length)
+    for (let i = 0; i < data.length; i++) data[i] = binary.charCodeAt(i)
+    return data
+  }, [base64])
   const decoded = useMemo(() => {
     try { return bytes ? new TextDecoder(encoding).decode(bytes) : body } catch { return body }
   }, [bytes, body, encoding])
   const { text, json } = useMemo(() => view === 'pretty'
     ? formatted(decoded, format, mime)
     : { text: decoded, json: undefined }, [decoded, view, format, mime])
-  const positions = useMemo(() => {
-    const list: number[] = []
-    if (query && searching) {
-      const literal = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu')
-      for (const found of text.matchAll(literal)) {
-        list.push(found.index)
-        if (list.length === 5000) break
-      }
-    }
-    return list
-  }, [text, query, searching])
+  const positions = useMemo(() => findMatches(text, searching ? query : ''), [text, query, searching])
+  const large = text.length >= LARGE_JSON_CHARS
+  const colorLarge = useMemo(() => large && (json !== undefined || isJsonText(text)), [large, json, text])
   const selected = positions.length ? match % positions.length : 0
   const move = (delta: number): void => {
     if (!positions.length) return
     const next = (selected + delta + positions.length) % positions.length
     setMatch(next)
-    requestAnimationFrame(() => container.current?.querySelectorAll('.debug-response-code mark')[next]?.scrollIntoView({ block: 'nearest' }))
+    if (revealMatch.current) {
+      // A single result can be off-screen again after manually scrolling.
+      if (next === selected) revealMatch.current(positions[next])
+    } else {
+      requestAnimationFrame(() => container.current?.querySelectorAll('.debug-response-code mark')[next]?.scrollIntoView({ block: 'nearest' }))
+    }
   }
   const highlighted = (content: string, offset = 0, first = 0): React.ReactNode => {
     const end = offset + content.length
@@ -150,6 +179,10 @@ export default function DebugResponseBody({ body, mime, base64, charset, filenam
             <table className="debug-annot"><colgroup><col /><col /><col /></colgroup><tbody>{highlightedRows}</tbody></table>
           </ComparisonSplit>
         </div>
+      ) : large ? (
+        <LargeJsonEditor className="resp-code debug-response-code" label="响应体" value={text}
+          highlight={colorLarge} response={json !== undefined} wrap={wrapping}
+          positions={positions} selected={selected} queryLength={query.length} selectRef={revealMatch} />
       ) : (
         <pre className={`resp-code debug-response-code${wrapping ? ' wrap' : ''}`}>{highlighted(text)}</pre>
       )}

@@ -137,3 +137,30 @@ export function editableEnvironmentPath(
   if (!parts.bound) return value
   return splitEnvironmentUrl(value, env, serverId).path
 }
+
+interface ServerNode {
+  target_id: string
+  parent_id?: string
+  server_id?: string | null
+}
+
+/** 与发送端一样，使用最近的已保存目录配置。无法核实继承链时不猜测默认服务。 */
+export function nearestServerId(
+  target: ServerNode,
+  drafts: Record<string, ServerNode>,
+  targets: ServerNode[]
+): string | undefined {
+  const seen = new Set<string>()
+  let node: ServerNode | undefined = target
+  while (node) {
+    if (seen.has(node.target_id)) break
+    seen.add(node.target_id)
+    if (node.server_id === null) return undefined
+    if (node.server_id && node.server_id !== '0') return node.server_id
+    const parentId: string | undefined = node.parent_id
+    if (!parentId || parentId === '0') break
+    const summary: ServerNode | undefined = targets.find(item => item.target_id === parentId)
+    node = summary?.server_id !== undefined ? summary : drafts[parentId] ?? summary
+  }
+  return '0'
+}

@@ -1,4 +1,5 @@
 import JsonFieldTable from './JsonFieldTable'
+import JsonBodyInput from './JsonBodyInput'
 import { JsonView, PreviewView } from './ResponseViews'
 import JsonText from './JsonText'
 import DebugResponseBody from './DebugResponseBody'
@@ -8,7 +9,7 @@ import { exampleFromRecord, hasLocalEdits, useApp, useModelEpoch } from '../stor
 import { getTabUiState, setTabUiState } from '../session'
 import { modelDocumentation } from './schemas/modelDocumentation'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { App as AntApp, Button, Dropdown, Input, Popover, Segmented, Tag, Tooltip } from 'antd'
+import { App as AntApp, Button, Dropdown, Popover, Segmented, Tag, Tooltip } from 'antd'
 import { CopyOutlined, DeleteOutlined, DownOutlined, MoreOutlined, PlusCircleOutlined } from '@ant-design/icons'
 import type { ModelSummary, Param, ResponseExample, SendRecord } from '@shared/types'
 import { methodColor } from '@shared/httpMethods'
@@ -516,7 +517,9 @@ export default function ResponsePanel({
           ) : viewMode === 'pretty' ? (
             <JsonText className="resp-code" text={pretty(raw)} emptyText="(空响应示例)" />
           ) : viewMode === 'raw' ? (
-            <Input.TextArea aria-label="响应示例 JSON" autoSize={{ minRows: 8, maxRows: 24 }} value={raw} readOnly={Boolean(exampleModelId) || !onChangeExamples || debug} onChange={event => changeExample({ raw: event.target.value })} />
+            <JsonBodyInput key={example.example_id} example highlight={isJsonExample} aria-label="响应示例 JSON"
+              value={raw} readOnly={Boolean(exampleModelId) || !onChangeExamples || debug}
+              onChange={raw => changeExample({ raw })} />
           ) : viewMode === 'preview' ? (
             <PreviewView mime={String(example.expect?.content_type ?? '')} body={raw} />
           ) : (

@@ -210,8 +210,7 @@ function sameJsonValue(left: unknown, right: unknown): boolean {
 
 export function collectJsonPaths(root: unknown): Map<string, JsonPathEntry> {
   const result = new Map<string, JsonPathEntry>()
-  const visit = (value: unknown, parts: string[]): void => {
-    const pointer = joinPointer(parts)
+  const visit = (value: unknown, parts: string[], pointer: string): void => {
     const type = inferType(value)
     const existing = result.get(pointer)
     if (existing) {
@@ -229,14 +228,16 @@ export function collectJsonPaths(root: unknown): Map<string, JsonPathEntry> {
       })
     }
     if (Array.isArray(value)) {
-      for (const item of value) visit(item, [...parts, '*'])
+      const itemParts = [...parts, '*']
+      const itemPointer = pointer + '/*'
+      for (const item of value) visit(item, itemParts, itemPointer)
     } else if (value !== null && typeof value === 'object') {
       for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-        visit(child, [...parts, key])
+        visit(child, [...parts, key], pointer + '/' + escapePointerToken(key))
       }
     }
   }
-  visit(root, [])
+  visit(root, [], '')
   return result
 }
 
@@ -334,7 +335,7 @@ function valueToText(value: unknown, type: JsonFieldType): string {
   return String(value)
 }
 
-function buildFieldModel(raw: string, docsInput: FieldDoc[]): FieldModel {
+function buildFieldModel(raw: string, docsInput: FieldDoc[], output: 'rows' | 'metadata' | 'schema'): FieldModel {
   const docs = (docsInput ?? []).filter((doc) => doc && doc.pointer !== undefined)
   const docMap = new Map<string, FieldDoc>()
   for (const doc of docs) {
@@ -537,7 +538,7 @@ function buildFieldModel(raw: string, docsInput: FieldDoc[]): FieldModel {
         effectiveRequired: node.effectiveRequired,
         description: node.description,
         value: node.value,
-        valueText: valueToText(node.value, node.type),
+        valueText: output === 'rows' ? valueToText(node.value, node.type) : '',
         valueEditable: node.present && !node.wildcard,
         wildcard: node.wildcard,
         sameValue: node.sameValue
@@ -545,7 +546,7 @@ function buildFieldModel(raw: string, docsInput: FieldDoc[]): FieldModel {
       walk([...node.childMap.values()], depth + 1)
     }
   }
-  walk(rootChildren, 0)
+  if (output !== 'schema') walk(rootChildren, 0)
 
   const maxDepth = rows.reduce((max, row) => Math.max(max, row.depth + 1), 0)
   const totalPaths = Math.max(0, rawEntries.size - 1)
@@ -590,8 +591,8 @@ function selectExportRows(rows: JsonFieldRow[]): JsonFieldRow[] {
     .map((row) => (row.orphan ? { ...row, description: '' } : row))
 }
 
-export function buildFieldRows(raw: string, docs: FieldDoc[]): FieldRowsResult {
-  const model = buildFieldModel(raw, docs)
+export function buildFieldRows(raw: string, docs: FieldDoc[], output: 'rows' | 'metadata' = 'rows'): FieldRowsResult {
+  const model = buildFieldModel(raw, docs, output)
   return {
     ok: model.ok,
     error: model.error,
@@ -605,6 +606,14 @@ export function buildFieldRows(raw: string, docs: FieldDoc[]): FieldRowsResult {
     docOnlyCount: model.docOnlyCount,
     hasDocs: model.hasDocs
   }
+}
+
+/** Main-process documentation checks need field definitions, not formatted sample values. */
+export type FieldMetadata = Pick<JsonFieldRow, 'pointer' | 'name' | 'path' | 'type' | 'synthetic' | 'doc'>
+
+export function buildFieldMetadata(raw: string, docs: FieldDoc[]): FieldMetadata[] | null {
+  const model = buildFieldModel(raw, docs, 'metadata')
+  return model.ok ? model.exportedRows : null
 }
 
 // ---------------------------------------------------------------------------
@@ -1070,7 +1079,7 @@ export interface FieldSchemaResult {
 }
 
 export function buildFieldSchema(raw: string, docs: FieldDoc[]): FieldSchemaResult {
-  const model = buildFieldModel(raw, docs)
+  const model = buildFieldModel(raw, docs, 'schema')
   if (!model.ok) return { ok: false, schema: {}, rootValue: undefined, hasFields: false }
   if (model.rootKind === 'primitive') {
     return {

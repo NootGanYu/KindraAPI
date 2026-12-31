@@ -25,6 +25,9 @@ import {
   toProfileSummary
 } from '@shared/mqtt'
 import { createId } from '@shared/factories'
+import { parseJsonlText } from './messageRows'
+import { matchesMessage, type HistoryQuery } from './historyFilter'
+import { loadHistoryReader } from './nativeHistory'
 import { getPaths } from '../storage/store'
 
 const ID_RE = /^[A-Za-z0-9_-]{1,80}$/
@@ -385,24 +388,11 @@ export function readAttemptLogs(projectId: string, connectionId?: string): MqttA
 }
 
 function readJsonlText(file: string): unknown[] {
-  let text = ''
   try {
-    text = fs.readFileSync(file, 'utf8')
+    return parseJsonlText(fs.readFileSync(file, 'utf8'))
   } catch {
     return []
   }
-  const lines = text.split('\n')
-  const out: unknown[] = []
-  for (const line of lines) {
-    const trimmed = line.trim()
-    if (!trimmed) continue
-    try {
-      out.push(JSON.parse(trimmed))
-    } catch {
-      // 崩溃可能留下最后一行半截记录，跳过即可。
-    }
-  }
-  return out
 }
 
 // ---------------------------------------------------------------------------
@@ -533,71 +523,110 @@ export interface ListMessagesOptions {
   afterSeq?: number
 }
 
-export function listMessages(
+// Missing shards are skipped. An invalid path stops traversal if the page needs it.
+function messageShardFile(dir: string, name: string): { file: string; size: number } | null | undefined {
+  if (typeof name !== 'string' || !/^shard-[0-9]+\.jsonl$/.test(name)) {
+    return null
+  }
+  const file = path.join(dir, name)
+  let stat: fs.Stats
+  try {
+    stat = fs.lstatSync(file)
+  } catch {
+    return
+  }
+  if (!stat.isFile()) return null
+  return { file, size: stat.size }
+}
+
+async function queryMessages(
+  projectId: string,
+  connectionId: string,
+  query: HistoryQuery
+): Promise<MqttMessageRecord[]> {
+  const { shards } = readMessageIndex(projectId, connectionId)
+  const dir = messagesDir(projectId, connectionId)
+  if (!(query.limit > 0)) return []
+  const files: string[] = []
+  let invalid = false
+  let bytes = 0
+  for (const shard of query.latest ? shards.reverse() : shards) {
+    if (query.afterSeq !== undefined && shard.to_seq <= query.afterSeq) continue
+    if (query.seq !== undefined && !(shard.from_seq <= query.seq && query.seq <= shard.to_seq)) continue
+    const entry = messageShardFile(dir, shard.file)
+    if (entry === null) {
+      invalid = true
+      break
+    }
+    if (entry) {
+      files.push(entry.file)
+      bytes += entry.size
+    }
+    if (query.seq !== undefined) break
+  }
+  const out: MqttMessageRecord[] = []
+  const collect = (records: unknown[]) => {
+    for (const record of (query.latest ? records.reverse() : records) as MqttMessageRecord[]) {
+      if (matchesMessage(record, query)) out.push(record)
+      if (out.length >= query.limit) break
+    }
+  }
+
+  const read = files.length && loadHistoryReader(query, bytes)
+  if (read) {
+    const { rows, legacy } = await read(files, JSON.stringify(query))
+    for (const row of rows) out.push(JSON.parse(row))
+    // Continue against the original snapshot if a shard needs V8's JSON semantics.
+    for (const text of legacy) {
+      if (out.length >= query.limit) break
+      collect(parseJsonlText(text))
+    }
+  } else {
+    for (const file of files) {
+      if (out.length >= query.limit) break
+      collect(readJsonlText(file))
+    }
+  }
+  if (invalid && out.length < query.limit) throw new Error('无效的消息分片')
+  return query.latest ? out.reverse() : out
+}
+
+export async function listMessages(
   projectId: string,
   connectionId: string,
   options: ListMessagesOptions = {}
-): MqttMessageSummary[] {
-  const index = readMessageIndex(projectId, connectionId)
-  if (index.shards.length === 0) return []
-  const limit = Math.max(1, Math.min(options.limit ?? 200, 5000))
-  const topic = options.topic?.trim() ?? ''
-  const search = options.search?.trim() ?? ''
-  const out: MqttMessageRecord[] = []
-  const dir = messagesDir(projectId, connectionId)
-  for (let i = index.shards.length - 1; i >= 0 && out.length < limit; i -= 1) {
-    const shard = index.shards[i]
-    if (options.afterSeq !== undefined && shard.to_seq <= options.afterSeq) continue
-    const records = readJsonlText(path.join(dir, shard.file)) as MqttMessageRecord[]
-    for (let j = records.length - 1; j >= 0 && out.length < limit; j -= 1) {
-      const record = records[j]
-      if (options.afterSeq !== undefined && record.seq <= options.afterSeq) continue
-      if (topic && !record.topic.includes(topic)) continue
-      if (search) {
-        const haystack = `${record.topic}\n${record.payload}`
-        if (!haystack.includes(search)) continue
-      }
-      out.push(record)
-    }
-  }
-  return out.reverse().map(toMessageSummary)
+): Promise<MqttMessageSummary[]> {
+  const records = await queryMessages(projectId, connectionId, {
+    latest: true,
+    limit: Math.ceil(Math.max(1, Math.min(options.limit ?? 200, 5000))),
+    topic: options.topic?.trim(),
+    search: options.search?.trim(),
+    afterSeq: options.afterSeq
+  })
+  return records.map(toMessageSummary)
 }
 
 /** 按 seq 升序返回 cursor 之后的最早 limit 条消息（MCP 游标拉取）。 */
-export function listMessagesAfter(
+export async function listMessagesAfter(
   projectId: string,
   connectionId: string,
   afterSeq: number,
   limit: number
-): MqttMessageSummary[] {
-  const index = readMessageIndex(projectId, connectionId)
-  const dir = messagesDir(projectId, connectionId)
-  const out: MqttMessageRecord[] = []
-  for (const shard of index.shards) {
-    if (out.length >= limit) break
-    if (shard.to_seq <= afterSeq) continue
-    const records = readJsonlText(path.join(dir, shard.file)) as MqttMessageRecord[]
-    for (const record of records) {
-      if (record.seq <= afterSeq) continue
-      out.push(record)
-      if (out.length >= limit) break
-    }
-  }
-  return out.map(toMessageSummary)
+): Promise<MqttMessageSummary[]> {
+  const records = await queryMessages(projectId, connectionId, {
+    latest: false, afterSeq, limit: Number.isNaN(limit) ? Infinity : Math.ceil(limit)
+  })
+  return records.map(toMessageSummary)
 }
 
-export function getMessage(
+export async function getMessage(
   projectId: string,
   connectionId: string,
   seq: number
-): MqttMessageRecord | null {
-  const index = readMessageIndex(projectId, connectionId)
-  const shard = index.shards.find((item) => item.from_seq <= seq && item.to_seq >= seq)
-  if (!shard) return null
-  const records = readJsonlText(
-    path.join(messagesDir(projectId, connectionId), shard.file)
-  ) as MqttMessageRecord[]
-  return records.find((record) => record.seq === seq) ?? null
+): Promise<MqttMessageRecord | null> {
+  if (typeof seq !== 'number') return null
+  const records = await queryMessages(projectId, connectionId, { latest: false, seq, limit: 1 })
+  return records[0] ?? null
 }
 
 export function clearMessages(projectId: string, connectionId?: string): void {
@@ -608,26 +637,32 @@ export function clearMessages(projectId: string, connectionId?: string): void {
   fs.rmSync(path.join(localRoot(projectId), 'messages'), { recursive: true, force: true })
 }
 
-export function readAllMessages(
-  projectId: string,
-  connectionIds?: string[]
-): MqttMessageRecord[] {
+/** The renderer selects IDs only. Only files from a local connection index may be opened. */
+export function messageShardFiles(projectId: string, connectionIds?: string[]): string[] {
   const root = path.join(localRoot(projectId), 'messages')
   if (!dirExists(root)) return []
   const ids = connectionIds?.length
     ? connectionIds
     : fs.readdirSync(root).filter((name) => dirExists(path.join(root, name)))
-  const out: MqttMessageRecord[] = []
+  const files: string[] = []
   for (const connectionId of ids) {
+    const dir = messagesDir(projectId, connectionId)
     const index = readMessageIndex(projectId, connectionId)
     for (const shard of index.shards) {
-      const records = readJsonlText(
-        path.join(messagesDir(projectId, connectionId), shard.file)
-      ) as MqttMessageRecord[]
-      out.push(...records)
+      const entry = messageShardFile(dir, shard.file)
+      if (entry === null) throw new Error('无效的消息分片')
+      if (entry) files.push(entry.file)
     }
   }
-  return out.sort((a, b) => a.seq - b.seq)
+  return files
+}
+
+export function readAllMessages(projectId: string, connectionIds?: string[]): MqttMessageRecord[] {
+  const rows: MqttMessageRecord[] = []
+  for (const file of messageShardFiles(projectId, connectionIds)) {
+    rows.push(...(readJsonlText(file) as MqttMessageRecord[]))
+  }
+  return rows.sort((a, b) => a.seq - b.seq)
 }
 
 export function messageStats(

@@ -1,5 +1,6 @@
+import { createEnvironment } from '../src/shared/factories'
 import { callTool } from '../src/main/mcp/tools'
-import { onDraftEvent } from '../src/main/agent/drafts'
+import { onDraftEvent, readEditorTarget } from '../src/main/agent/drafts'
 import { useApp } from '../src/renderer/src/store'
 import { connectAgentDraftSync, flushAgentDrafts } from '../src/renderer/src/agentDraftSync'
 import { app } from 'electron'
@@ -84,6 +85,7 @@ async function main(): Promise<void> {
     requestedSave = true
     const deniedSave = await commands.proposeExecutePlan(pid, { goal: '模型不能授权保存', targetId: target.target_id })
     assert.equal(deniedSave.status, 'paused'); assert.match(deniedSave.error!, /独立保存授权/); requestedSave = false
+    const spare = store.saveEnvironment(pid, createEnvironment(pid, '备用环境'))
     const deleting = await commands.proposeExecutePlan(pid, { goal: '执行中删除环境', targetId: target.target_id, environmentId: env.env_id, execution: { requests: [{ method: 'GET', url: `${base}/login` }], writeVariables: true } })
     deleteEnvironmentDuring = true
     const deleted = await commands.approvePlan(pid, deleting.plan_id)
@@ -93,6 +95,7 @@ async function main(): Promise<void> {
     deleteEnvironmentDuring = true
     assert.equal((await commands.approvePlan(pid, deletedWithoutWrite.plan_id)).status, 'paused')
     deleteEnvironmentDuring = false; store.saveEnvironment(pid, batchEnv)
+    store.deleteEnvironment(pid, spare.env_id)
     console.log('PASS variables evolve across approved steps; environment deletion pauses writeback and model arguments cannot grant save authorization')
     const propose = (draft: typeof target, execution: any = {}) => commands.proposeExecutePlan(pid, { goal: '执行副作用边界', targetId: target.target_id, draft, environmentId: env.env_id, execution })
     const forbidden = structuredClone(target)
@@ -147,7 +150,7 @@ async function main(): Promise<void> {
     const edit = await commands.proposeEditPlan(pid, { goal: 'Agent名称草稿', targetId: target.target_id })
     await commands.approvePlan(pid, edit.plan_id)
     const unrelatedCandidate = commands.listCandidates(pid, target.target_id)[0]; commands.applyCandidate(pid, unrelatedCandidate.candidate_id)
-    const apiBoundary = { agent: Object.fromEntries(Object.entries(commands).map(([name, command]) => [name, async (...args: any[]) => ({ ok: true, data: await (command as any)(...args) })])), targets: { read: async (p: string, id: string) => ({ ok: true, data: store.readTargetSnapshot(p, id) }) } }
+    const apiBoundary = { agent: Object.fromEntries(Object.entries(commands).map(([name, command]) => [name, async (...args: any[]) => ({ ok: true, data: await (command as any)(...args) })])), targets: { open: async (pid: string, id: string) => ({ ok: true, data: readEditorTarget(pid, id) }), read: async (p: string, id: string) => ({ ok: true, data: store.readTargetSnapshot(p, id) }) } }
     ;(apiBoundary.agent as any).onDraftChanged = onDraftEvent; (globalThis as any).window = { api: apiBoundary }
     useApp.setState({ project: store.getProject(pid), ready: true, drafts: {}, tabs: [], baselines: {}, activeId: null })
     const offSync = connectAgentDraftSync()

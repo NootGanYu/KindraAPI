@@ -6,7 +6,8 @@
  *   node_modules/.bin/electron scripts/.smoke.cjs
  */
 import { app } from 'electron'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
+import { spawnTestBridge } from './helpers/mcp-stdio'
 import fs from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
@@ -1207,14 +1208,8 @@ async function main(): Promise<void> {
   const denied = await bridgeCall(port, 'wrong-token', 'list_projects', {})
   assert(denied.ok === false, 'mcp token rejected')
 
-  const child = spawn(process.execPath, [path.join(process.cwd(), 'mcp-stdio.cjs')], {
-    env: {
-      ...process.env,
-      ELECTRON_RUN_AS_NODE: '1',
-      KINDRAAPI_MCP_INFO: mcpInfoPath()
-    },
-    stdio: ['pipe', 'pipe', 'inherit']
-  })
+  const child = spawnTestBridge(mcpInfoPath())
+  child.stderr.pipe(process.stderr)
   const pending = new Map<number, (value: any) => void>()
   let stdoutBuffer = ''
   child.stdout.setEncoding('utf8')
@@ -2092,13 +2087,13 @@ function mqttMark(label: string): void {
 }
 
 async function waitUntil<T>(
-  probe: () => T | undefined | null | false,
+  probe: () => T | undefined | null | false | Promise<T | undefined | null | false>,
   timeoutMs: number,
   label: string
 ): Promise<T> {
   const started = Date.now()
   for (;;) {
-    const value = probe()
+    const value = await probe()
     if (value) return value as T
     if (Date.now() - started > timeoutMs) throw new Error(`等待超时：${label}`)
     await new Promise((resolve) => setTimeout(resolve, 50))
@@ -2330,9 +2325,8 @@ async function runMqttSmoke(
   })
   assert(pub.ok, 'mqtt publish qos1')
   await waitUntil(
-    () =>
-      mqttStore
-        .listMessages(pid, saved.connection_id, { limit: 100 })
+    async () =>
+      (await mqttStore.listMessages(pid, saved.connection_id, { limit: 100 }))
         .some((message) => message.direction === 'in' && message.topic === 'smoke/in'),
     5000,
     'mqtt inbound message'
@@ -2422,15 +2416,14 @@ async function runMqttSmoke(
     () => undefined
   )
   const binary = await waitUntil(
-    () =>
-      mqttStore
-        .listMessages(pid, saved.connection_id, { limit: 100 })
+    async () =>
+      (await mqttStore.listMessages(pid, saved.connection_id, { limit: 100 }))
         .find((message) => message.topic === 'smoke/bin'),
     5000,
     'mqtt binary message'
   )
   assert(binary.payload_encoding === 'base64', 'mqtt binary base64')
-  const binaryRecord = mqttStore.getMessage(pid, saved.connection_id, binary.seq)!
+  const binaryRecord = (await mqttStore.getMessage(pid, saved.connection_id, binary.seq))!
   assert(Buffer.from(binaryRecord.payload, 'base64').length === 3, 'mqtt binary bytes')
 
   brokerHandle.broker.publish(
@@ -2445,8 +2438,7 @@ async function runMqttSmoke(
   )
   await new Promise((resolve) => setTimeout(resolve, 600))
   assert(
-    !mqttStore
-      .listMessages(pid, saved.connection_id, { limit: 500 })
+    !(await mqttStore.listMessages(pid, saved.connection_id, { limit: 500 }))
       .some((message) => message.topic === 'smoke/big'),
     'mqtt 1mb rejected'
   )
@@ -2838,7 +2830,7 @@ async function runMqttSmoke(
   const other = createProjectWithDefaults('mqtt-other')
   assert(mqttStore.listProfiles(other.project_id).length === 0, 'mqtt project isolation')
   assert(
-    mqttStore.listMessages(other.project_id, saved.connection_id, { limit: 10 }).length === 0,
+    (await mqttStore.listMessages(other.project_id, saved.connection_id, { limit: 10 })).length === 0,
     'mqtt missing local data empty'
   )
   const messagesDir = path.join(

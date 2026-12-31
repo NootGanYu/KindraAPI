@@ -80,8 +80,7 @@ const CORE_INSTRUCTIONS = [
   '在任务交付记录中登记 project_id、目录 folder_id、接口 target_id、run_id 与测试结论；不要把真实 token、密码、线上凭据写入代码仓库或交付文档。'
 ]
 
-function buildInstructions() {
-  const defaults = bridgeDefaults()
+function buildInstructions(defaults = bridgeDefaults()) {
   const lines = CORE_INSTRUCTIONS.slice()
   const known = []
   if (defaults.projectId) known.push(`- project_id：${defaults.projectId}（调用工具时可省略，桥会自动补全）`)
@@ -114,8 +113,7 @@ const ENV_DEFAULT_TOOLS = new Set([
 ])
 
 /** 用环境变量补全省略的参数；不覆盖调用方显式传入的值。 */
-function applyDefaults(tool, args) {
-  const defaults = bridgeDefaults()
+function applyDefaults(tool, args, defaults = bridgeDefaults()) {
   const next = { ...(args || {}) }
   if (defaults.projectId && next.project_id === undefined) next.project_id = defaults.projectId
   if (defaults.environmentId && ENV_DEFAULT_TOOLS.has(tool) && next.environment_id === undefined) {
@@ -135,8 +133,7 @@ function applyDefaults(tool, args) {
 }
 
 /** 已由环境变量补全的必填项不再要求客户端传入，避免 schema 校验先于补全失败。 */
-function relaxSchema(tool, inputSchema) {
-  const defaults = bridgeDefaults()
+function relaxSchema(tool, inputSchema, defaults = bridgeDefaults()) {
   const next = JSON.parse(JSON.stringify(inputSchema || { type: 'object', properties: {} }))
   if (Array.isArray(next.required)) {
     if (defaults.projectId) next.required = next.required.filter((key) => key !== 'project_id')
@@ -333,29 +330,34 @@ async function handle(message) {
   replyError(id, -32601, `不支持的方法：${method}`)
 }
 
-let buffer = ''
-process.stdin.setEncoding('utf8')
-process.stdin.on('data', (chunk) => {
-  buffer += chunk
-  let index = buffer.indexOf('\n')
-  while (index >= 0) {
-    const line = buffer.slice(0, index).trim()
-    buffer = buffer.slice(index + 1)
-    index = buffer.indexOf('\n')
-    if (!line) continue
-    let message
-    try {
-      message = JSON.parse(line)
-    } catch (error) {
-      replyError(null, -32700, '无效的 JSON')
-      continue
-    }
-    void handle(message).catch((error) => {
-      if (message && message.id !== undefined) replyError(message.id, -32603, error.message)
-    })
-  }
-})
+// Also used at build time and by the cross-implementation tests.
+module.exports = { buildInstructions, applyDefaults, relaxSchema }
 
-process.stdin.on('end', () => process.exit(0))
-process.on('SIGTERM', () => process.exit(0))
-process.on('SIGINT', () => process.exit(0))
+if (require.main === module) {
+  let buffer = ''
+  process.stdin.setEncoding('utf8')
+  process.stdin.on('data', (chunk) => {
+    buffer += chunk
+    let index = buffer.indexOf('\n')
+    while (index >= 0) {
+      const line = buffer.slice(0, index).trim()
+      buffer = buffer.slice(index + 1)
+      index = buffer.indexOf('\n')
+      if (!line) continue
+      let message
+      try {
+        message = JSON.parse(line)
+      } catch (error) {
+        replyError(null, -32700, '无效的 JSON')
+        continue
+      }
+      void handle(message).catch((error) => {
+        if (message && message.id !== undefined) replyError(message.id, -32603, error.message)
+      })
+    }
+  })
+
+  process.stdin.on('end', () => process.exit(0))
+  process.on('SIGTERM', () => process.exit(0))
+  process.on('SIGINT', () => process.exit(0))
+}

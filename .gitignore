@@ -41,3 +41,8 @@ scripts/.mermaid-smoke.cjs
 /prototype/
 /ui-inventory/
 /.mcp.json
+
+# Rust build products and per-platform Electron addons
+/rust/*/target/
+/rust/audit.jsonl
+/resources/native/

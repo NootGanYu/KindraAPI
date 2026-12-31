@@ -27,7 +27,10 @@ export function deletedObjects(localRoot: string, pid: string): DeletedObject[] 
   return fs.existsSync(dir) ? fs.readdirSync(dir).filter(n => n.endsWith('.json')).map(n => read<DeletedObject>(path.join(dir, n), null!)).sort((a,b) => (b.sequence ?? 0) - (a.sequence ?? 0) || b.deleted_at.localeCompare(a.deleted_at)) : []
 }
 /** Fail closed before removing any definition. Immutable records remain outside the project Git tree. */
-export function retainDeletedObject(localRoot: string, input: Omit<DeletedObject, 'deletion_id' | 'deleted_at' | 'draft' | 'sequence'>, checkpoint = false): string | undefined {
+export function retainDeletedObject(
+  localRoot: string, input: Omit<DeletedObject, 'deletion_id' | 'deleted_at' | 'draft' | 'sequence'>,
+  { checkpoint, required }: { checkpoint?: boolean; required?: boolean } = {}
+): string | undefined {
   const dir = root(localRoot, input.project_id)
   const prefix = input.kind === 'flow' ? 'flow-' : ''
   const candidatesDir = path.join(dir, `${prefix}candidates`)
@@ -37,7 +40,7 @@ export function retainDeletedObject(localRoot: string, input: Omit<DeletedObject
   })
   let draft = read<DeletedObject['draft']>(path.join(dir, `${prefix}drafts`, `${input.entity_id}.json`), undefined)
   for (const capture of captures) draft = capture(input.project_id, input.kind, input.entity_id) ?? draft
-  if (!hasCandidate && !draft?.agent_owned) return
+  if (!required && !hasCandidate && !draft?.agent_owned) return
   const record = { ...input, draft, sequence: Math.max(0, ...deletedObjects(localRoot, input.project_id).map(item => item.sequence ?? 0)) + 1, deletion_id: randomUUID(), deleted_at: new Date().toISOString() }
   const folder = path.join(dir, 'deleted-objects'); fs.mkdirSync(folder, { recursive: true, mode: 0o700 })
   const destination = path.join(folder, `${record.deletion_id}.${checkpoint ? 'pending' : 'json'}`), temporary = `${destination}.tmp`

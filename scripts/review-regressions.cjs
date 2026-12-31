@@ -99,7 +99,8 @@ async function main() {
     const code = bundle("export {deleteTarget} from './src/main/storage/store'; export {withTargetChanges} from './src/main/storage/changes'")
     await app.evaluate(async (_electron, { code, repo, projectId, targetId }) => {
       const module = { exports: {} }, requireRepo = process.mainModule.require('node:module').createRequire(repo + '/package.json')
-      new Function('require', 'module', 'exports', code)(requireRepo, module, module.exports)
+      const mainDir = requireRepo('node:path').dirname(process.mainModule.filename)
+      new Function('require', 'module', 'exports', '__dirname', code)(requireRepo, module, module.exports, mainDir)
       await module.exports.withTargetChanges('mcp', undefined, () => module.exports.deleteTarget(projectId, targetId))
     }, { code, repo, projectId, targetId })
     await page.waitForFunction(count => document.querySelectorAll('.tab-name').length !== count || [...document.querySelectorAll('.tab-sync')].some(el => el.textContent === '已删除'), tabs)

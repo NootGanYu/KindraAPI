@@ -1,4 +1,5 @@
 import { encodePreservingVars, withoutQueryKeys, withQueryParams } from '@shared/requestUrl'
+import { splitEnvironmentUrl } from '@shared/environmentUrl'
 import fs from 'node:fs'
 import type {
   AssertionResult,
@@ -143,7 +144,9 @@ export interface FrozenRequestDefinition {
   bodyModel?: BodyModel
   cookieJar?: Record<string, string>
 }
-function resolveRequest(projectId: string, target: Target, env: Environment | null, frozen?: FrozenRequestDefinition): ResolvedRequest {
+function resolveRequest(
+  projectId: string, target: Target, env: Environment | null, frozen?: FrozenRequestDefinition, displayedPrefix?: string
+): ResolvedRequest {
   const frozenDeps = frozen?.dependencies
   // The modified target is the nearest node; ancestors stay frozen from the approved snapshot.
   const chain: Target[] = frozenDeps
@@ -208,6 +211,10 @@ function resolveRequest(projectId: string, target: Target, env: Environment | nu
   // Env server prefix resolution: nearest explicit server_id wins.
   const explicit = chain.find((n) => n.server_id && n.server_id !== '0')
   const serverId = explicit?.server_id ?? '0'
+  // 编辑器渲染之后，目录或环境可能已被其他程序修改。核对本次实际使用的继承链。
+  if (displayedPrefix !== undefined && splitEnvironmentUrl(target.url ?? '', env, serverId).prefix !== displayedPrefix) {
+    throw new Error('请求前置地址已变化，已停止发送。请刷新项目并确认地址后重试')
+  }
   const server = env?.server_list?.find((s) => s.server_id === serverId) ?? env?.server_list?.[0]
   let prefix = server?.uri?.trim() ?? ''
   if (prefix && !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(prefix)) {
@@ -475,6 +482,7 @@ export async function sendRequest(
     requireResolvedVariables?: boolean
     onRequestStart?: (auth: unknown) => void
     signal?: AbortSignal
+    displayedPrefix?: string
     definition?: RequestExecutionDefinition
     scopes?: RequestRunScopes
     settings?: ReturnType<typeof store.getSettings>
@@ -487,7 +495,7 @@ export async function sendRequest(
   if (context) target = structuredClone(context.target)
   const settings = options.settings ?? context?.settings ?? store.getSettings()
   const { env, globals } = options.scopes ? { env: null, globals: { vars: {} } } : context ?? loadScopes(projectId, environmentId)
-  const resolved = options.definition?.resolved ?? context?.resolved ?? resolveRequest(projectId, target, env)
+  const resolved = options.definition?.resolved ?? context?.resolved ?? resolveRequest(projectId, target, env, undefined, options.displayedPrefix)
   target = options.definition?.target ?? target
   const files = options.definition ? verifiedFileResolver(options.definition.files) : undefined
 

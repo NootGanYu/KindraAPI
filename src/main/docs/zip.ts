@@ -4,30 +4,12 @@
  * 文档体积可控，避免引入额外依赖；只实现单卷、无加密、UTF-8 文件名。
  */
 
+import { crc32 } from 'node:zlib'
+
 export interface ZipEntry {
   /** ZIP 内部路径，使用 `/` 分隔 */
   path: string
   data: string | Buffer
-}
-
-const CRC_TABLE = (() => {
-  const table = new Uint32Array(256)
-  for (let i = 0; i < 256; i += 1) {
-    let c = i
-    for (let k = 0; k < 8; k += 1) {
-      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
-    }
-    table[i] = c >>> 0
-  }
-  return table
-})()
-
-function crc32(buffer: Buffer): number {
-  let crc = 0xffffffff
-  for (let i = 0; i < buffer.length; i += 1) {
-    crc = CRC_TABLE[(crc ^ buffer[i]) & 0xff] ^ (crc >>> 8)
-  }
-  return (crc ^ 0xffffffff) >>> 0
 }
 
 function dosDateTime(date: Date): { time: number; date: number } {
